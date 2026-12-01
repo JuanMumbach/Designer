@@ -1,10 +1,65 @@
 import { User } from 'firebase/auth';
 import { auth } from './firebaseConfig';
+import { networkMonitor } from './offline';
 
 const API_BASE_URL = process.env.EXPO_PUBLIC_API_BASE_URL ?? 'http://localhost:5111';
+const API_REQUEST_TIMEOUT_MS = 10000;
 
-async function apiFetch(path: string, options: RequestInit = {}): Promise<Response> {
-  const token = await auth.currentUser?.getIdToken();
+function isUnreachableHttpStatus(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
+}
+
+async function fetchWithTimeout(
+  url: string,
+  options: RequestInit = {},
+  timeoutMs = API_REQUEST_TIMEOUT_MS
+): Promise<Response> {
+  if (typeof AbortController === 'undefined' || timeoutMs <= 0) {
+    return fetch(url, options);
+  }
+  const controller = new AbortController();
+  let timedOut = false;
+  const externalSignal = options.signal;
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    if (timedOut) {
+      const timeoutErr = new Error('Tiempo de espera agotado al conectar con la API.');
+      timeoutErr.name = 'ApiTimeoutError';
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+}
+
+async function apiFetch(
+  path: string,
+  options: RequestInit = {},
+  timeoutMs = API_REQUEST_TIMEOUT_MS
+): Promise<Response> {
+  let token: string | undefined;
+  try {
+    token = await auth.currentUser?.getIdToken();
+  } catch {
+    token = undefined;
+  }
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...(options.headers as Record<string, string>),
@@ -12,7 +67,39 @@ async function apiFetch(path: string, options: RequestInit = {}): Promise<Respon
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
-  return fetch(`${API_BASE_URL}${path}`, { ...options, headers });
+  try {
+    const response = await fetchWithTimeout(
+      `${API_BASE_URL}${path}`,
+      { ...options, headers },
+      timeoutMs
+    );
+    if (isUnreachableHttpStatus(response.status)) {
+      networkMonitor.reportApiFailure();
+    } else {
+      networkMonitor.reportApiSuccess();
+    }
+    return response;
+  } catch (err) {
+    if (!options.signal?.aborted) {
+      networkMonitor.reportApiFailure();
+    }
+    throw err;
+  }
+}
+
+export async function fetchCatalogSync(
+  workspaceId?: string | null,
+  since?: string | null
+): Promise<import('./offline/types').CatalogSyncResponseDto> {
+  const params = new URLSearchParams();
+  if (workspaceId) params.set('workspaceId', workspaceId);
+  if (since) params.set('since', since);
+  const query = params.toString();
+  const response = await apiFetch(`/api/sync/catalog${query ? `?${query}` : ''}`);
+  if (!response.ok) {
+    throw new Error(`Failed to sync catalog (HTTP ${response.status}).`);
+  }
+  return response.json();
 }
 
 export interface AccessPermissions {
@@ -146,7 +233,7 @@ export async function syncUserWithBackend(user: User): Promise<string | null> {
   if (lastName) body.lastname = lastName;
   let response: Response;
   try {
-    response = await fetch(`${API_BASE_URL}/api/User`, {
+    response = await fetchWithTimeout(`${API_BASE_URL}/api/User`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -155,7 +242,13 @@ export async function syncUserWithBackend(user: User): Promise<string | null> {
       body: JSON.stringify(body),
     });
   } catch {
+    networkMonitor.reportApiFailure();
     throw new Error(`No se pudo conectar con la API en ${API_BASE_URL}. Comprueba que esté ejecutándose y que la conexión sea válida.`);
+  }
+  if (isUnreachableHttpStatus(response.status)) {
+    networkMonitor.reportApiFailure();
+  } else {
+    networkMonitor.reportApiSuccess();
   }
   if (!response.ok) {
     if (response.status === 401) {
@@ -1082,6 +1175,7 @@ export interface Project {
   lastVersion: number;
   workspaceId: string | null;
   creatorId: string;
+  clientId?: string | null;
 }
 
 export interface ProjectVersion {
@@ -1090,6 +1184,9 @@ export interface ProjectVersion {
   fileURL: string;
   thumbnailURL?: string | null;
   creatorId: string;
+  clientId?: string | null;
+  baseVersion?: number | null;
+  conflictResolvedAsNewVersion?: boolean;
 }
 
 export async function fetchAllProjects(): Promise<Project[]> {
@@ -1130,6 +1227,7 @@ export async function createProject(body: {
   name: string;
   workspaceId?: string;
   creatorId: string;
+  clientId?: string;
 }): Promise<Project> {
   const response = await apiFetch('/api/Projects', {
     method: 'POST',
@@ -1169,6 +1267,8 @@ export async function createProjectVersion(
     creatorId: string;
     description?: string;
     thumbnailURL?: string;
+    clientId?: string;
+    baseVersion?: number;
   }
 ): Promise<ProjectVersion> {
   const response = await apiFetch(`/api/ProjectVersion/${projectId}`, {
