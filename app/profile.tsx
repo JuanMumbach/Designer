@@ -16,10 +16,11 @@ import { BackendUser, fetchUser, updateUser } from '../services/api';
 import { useAuth } from '../services/AuthContext';
 import { uploadFileToFirebase } from '../services/firebaseSetup';
 import { pickImage } from '../services/imagePicker';
+import { localStore } from '../services/offline';
 
 export default function ProfileScreen() {
   const router = useRouter();
-  const { user, backendUserId } = useAuth();
+  const { user, backendUserId, isOffline } = useAuth();
   const [profile, setProfile] = useState<BackendUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
@@ -28,13 +29,31 @@ export default function ProfileScreen() {
     if (!backendUserId) return;
     setLoading(true);
     try {
-      setProfile(await fetchUser(backendUserId));
+      const cached = await localStore.getSession().catch(() => null);
+      if (isOffline && cached?.userProfile) {
+        setProfile(cached.userProfile);
+        return;
+      }
+      const remote = await fetchUser(backendUserId);
+      setProfile(remote);
+      if (cached) {
+        await localStore.saveSession({
+          ...cached,
+          userProfile: remote,
+          updatedAt: new Date().toISOString(),
+        });
+      }
     } catch {
-      Alert.alert('Error', 'Failed to load profile.');
+      const cached = await localStore.getSession().catch(() => null);
+      if (cached?.userProfile) {
+        setProfile(cached.userProfile);
+      } else {
+        Alert.alert('Error', 'Failed to load profile.');
+      }
     } finally {
       setLoading(false);
     }
-  }, [backendUserId]);
+  }, [backendUserId, isOffline]);
 
   useEffect(() => {
     loadProfile();
@@ -116,15 +135,15 @@ export default function ProfileScreen() {
           style={({ pressed }) => [
             styles.photoButton,
             pressed && styles.photoButtonPressed,
-            uploading && styles.photoButtonDisabled,
+            (uploading || isOffline) && styles.photoButtonDisabled,
           ]}
           onPress={handleChangePicture}
-          disabled={uploading || !backendUserId}
+          disabled={uploading || !backendUserId || isOffline}
           accessibilityRole="button"
           accessibilityLabel="Cambiar foto de perfil"
         >
           <Text style={styles.photoButtonText}>
-            {uploading ? 'Subiendo…' : 'Cambiar foto'}
+            {isOffline ? 'Cambiar foto (requiere conexión)' : uploading ? 'Subiendo…' : 'Cambiar foto'}
           </Text>
         </Pressable>
 

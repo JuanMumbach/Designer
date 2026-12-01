@@ -1,5 +1,7 @@
-import { initializeApp, getApps, getApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getApp, getApps, initializeApp } from 'firebase/app';
+import * as firebaseAuth from 'firebase/auth';
+import { Platform } from 'react-native';
 
 const firebaseConfig = {
   apiKey: process.env.EXPO_PUBLIC_FIREBASE_API_KEY,
@@ -12,4 +14,27 @@ const firebaseConfig = {
 
 export const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 
-export const auth = getAuth(app);
+function createAuth(): firebaseAuth.Auth {
+  if (Platform.OS === 'web') {
+    return firebaseAuth.getAuth(app);
+  }
+  const authModule = firebaseAuth as unknown as {
+    initializeAuth?: (
+      firebaseApp: typeof app,
+      deps?: { persistence?: unknown }
+    ) => firebaseAuth.Auth;
+    getReactNativePersistence?: (storage: unknown) => unknown;
+  };
+  if (authModule.initializeAuth && authModule.getReactNativePersistence) {
+    try {
+      return authModule.initializeAuth(app, {
+        persistence: authModule.getReactNativePersistence(AsyncStorage),
+      });
+    } catch {
+      return firebaseAuth.getAuth(app);
+    }
+  }
+  return firebaseAuth.getAuth(app);
+}
+
+export const auth = createAuth();
