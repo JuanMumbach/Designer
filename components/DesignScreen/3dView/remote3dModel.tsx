@@ -1,6 +1,5 @@
-import { Billboard, Box, Gltf, ScreenSizer, Text, useTexture } from '@react-three/drei/native';
+import { Billboard, Box, Gltf, ScreenSizer, Text } from '@react-three/drei/native';
 import { ThreeEvent, useFrame } from '@react-three/fiber';
-import { Asset } from 'expo-asset';
 import * as FileSystem from 'expo-file-system';
 import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Platform } from 'react-native';
@@ -22,6 +21,13 @@ import { Room3dProps } from './Room3d';
 import ViewportClampedScreenSizer from './ViewportClampedScreenSizer';
 import { computeDragMove, MoveContext } from './moveBehaviours';
 import { ObjectVariant, resolveActiveVariants, resolveVariantMeshes } from '../../../services/variants';
+import {
+    BUNDLED_3D_UI_ASSETS,
+    BundledAssetSpec,
+    resolveBundledAssetUri,
+    useBundledThreeFontUri,
+} from '../../../services/threeFont';
+import { assetStore } from '../../../services/offline';
 
 let globalIsDragging = false;
 
@@ -98,53 +104,125 @@ function LoadingSpinner3D({ position }: { position: [number, number, number] }) 
     );
 }
 
-export function useDownload3dModel(remoteUrl: string, assetName: string = 'asset') {
+interface GltfErrorBoundaryProps {
+    children: React.ReactNode;
+    onError: () => void;
+}
+
+class GltfErrorBoundary extends React.Component<GltfErrorBoundaryProps, { failed: boolean }> {
+    state = { failed: false };
+    static getDerivedStateFromError() {
+        return { failed: true };
+    }
+    componentDidCatch() {
+        this.props.onError();
+    }
+    render() {
+        return this.state.failed ? null : this.props.children;
+    }
+}
+
+const uiTextureCache = new Map<string, THREE.Texture>();
+const uiTextureLoadPromises = new Map<string, Promise<THREE.Texture | null>>();
+
+function loadUiTextureOnce(spec: BundledAssetSpec): Promise<THREE.Texture | null> {
+    const cached = uiTextureCache.get(spec.cacheKey);
+    if (cached) return Promise.resolve(cached);
+
+    const existing = uiTextureLoadPromises.get(spec.cacheKey);
+    if (existing) return existing;
+
+    const promise = (async (): Promise<THREE.Texture | null> => {
+        const uri = await resolveBundledAssetUri(spec);
+        if (!uri) return null;
+        return new Promise<THREE.Texture | null>((resolve) => {
+            const loader = new THREE.TextureLoader();
+            loader.load(
+                uri,
+                (texture) => {
+                    texture.needsUpdate = true;
+                    uiTextureCache.set(spec.cacheKey, texture);
+                    resolve(texture);
+                },
+                undefined,
+                () => {
+                    resolve(null);
+                }
+            );
+        });
+    })().finally(() => {
+        uiTextureLoadPromises.delete(spec.cacheKey);
+    });
+
+    uiTextureLoadPromises.set(spec.cacheKey, promise);
+    return promise;
+}
+
+function useBundledUiTexture(spec: BundledAssetSpec): THREE.Texture | null {
+    const [texture, setTexture] = useState<THREE.Texture | null>(
+        () => uiTextureCache.get(spec.cacheKey) ?? null
+    );
+
+    useEffect(() => {
+        if (texture) return;
+        let cancelled = false;
+        loadUiTextureOnce(spec).then((loaded) => {
+            if (!cancelled && loaded) {
+                setTexture(loaded);
+            }
+        });
+        return () => {
+            cancelled = true;
+        };
+    }, [spec, texture]);
+
+    return texture;
+}
+
+export function useDownload3dModel(remoteUrl: string, _assetName: string = 'asset') {
     const [assetUri, setAssetUri] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<Error | null>(null);
 
     useEffect(() => {
         if (!remoteUrl) {
+            setAssetUri(null);
             setIsLoading(false);
             return;
         }
 
+        let cancelled = false;
         const loadAsset = async () => {
             setIsLoading(true);
             setError(null);
 
-            if (Platform.OS === 'web' || remoteUrl.startsWith('file://') || remoteUrl.startsWith('blob:')) {
+            if (remoteUrl.startsWith('file://') || remoteUrl.startsWith('blob:') || remoteUrl.startsWith('data:')) {
                 setAssetUri(remoteUrl);
                 setIsLoading(false);
                 return;
             }
 
             try {
-                const safeAssetName = assetName.replace(/[^a-zA-Z0-9._-]/g, '_');
-                const cleanUrl = remoteUrl.split('?')[0];
-                const dotIndex = cleanUrl.lastIndexOf('.');
-                const ext = dotIndex !== -1 ? cleanUrl.substring(dotIndex) : '.glb';
-                const filename = safeAssetName + ext;
-                const localPath = FileSystem.documentDirectory + filename;
-
-                const fileInfo = await FileSystem.getInfoAsync(localPath);
-                if (fileInfo.exists) {
-                    setAssetUri(localPath);
-                    return;
+                const resolved = await assetStore.resolveAssetUri(remoteUrl);
+                if (!cancelled) {
+                    setAssetUri(resolved);
                 }
-
-                const { uri } = await FileSystem.downloadAsync(remoteUrl, localPath);
-                setAssetUri(uri);
-
             } catch (err) {
-                setError(err as Error);
+                if (!cancelled) {
+                    setError(err as Error);
+                }
             } finally {
-                setIsLoading(false);
+                if (!cancelled) {
+                    setIsLoading(false);
+                }
             }
         };
 
         loadAsset();
-    }, [remoteUrl, assetName]);
+        return () => {
+            cancelled = true;
+        };
+    }, [remoteUrl]);
 
     return { localUri: assetUri, isLoading, error };
 }
@@ -392,19 +470,27 @@ function AdditiveVariantMesh({
         });
     }, [hideObject, isSelected, groupVersion]);
 
-    if (isLoading || error || !localUri) return null;
+    const [gltfFailed, setGltfFailed] = useState(false);
+
+    useEffect(() => {
+        setGltfFailed(false);
+    }, [localUri]);
+
+    if (isLoading || error || !localUri || gltfFailed) return null;
 
     return (
-        <Suspense fallback={null}>
-            <Gltf
-                key={localUri}
-                ref={handleGltfReady}
-                src={localUri}
-                rotation={[0, -Math.PI / 2, 0]}
-                scale={modelScale || 1}
-                {...gltfHandlers}
-            />
-        </Suspense>
+        <GltfErrorBoundary key={localUri} onError={() => setGltfFailed(true)}>
+            <Suspense fallback={null}>
+                <Gltf
+                    key={localUri}
+                    ref={handleGltfReady}
+                    src={localUri}
+                    rotation={[0, -Math.PI / 2, 0]}
+                    scale={modelScale || 1}
+                    {...gltfHandlers}
+                />
+            </Suspense>
+        </GltfErrorBoundary>
     );
 }
 
@@ -464,26 +550,19 @@ export function DesignObject3D({
     const initialPosition = useRef<[number, number, number]>([0, 0, 0]);
     const prevIsSelectedRef = useRef(isSelected);
 
-    const markerAsset = Asset.fromModule(require('../../../assets/images/move-marker.png'));
-    const dragIconTexture = useTexture(markerAsset.uri);
+    const dragIconTexture = useBundledUiTexture(BUNDLED_3D_UI_ASSETS.moveMarker);
+    const deleteIconTexture = useBundledUiTexture(BUNDLED_3D_UI_ASSETS.deleteIcon);
+    const editIconTexture = useBundledUiTexture(BUNDLED_3D_UI_ASSETS.editIcon);
+    const duplicateIconTexture = useBundledUiTexture(BUNDLED_3D_UI_ASSETS.duplicateIcon);
+    const eyeIconTexture = useBundledUiTexture(BUNDLED_3D_UI_ASSETS.eyeIcon);
+    const menuIconTexture = useBundledUiTexture(BUNDLED_3D_UI_ASSETS.menuIcon);
+    const menuPanelTexture = useBundledUiTexture(BUNDLED_3D_UI_ASSETS.menuPanel);
+    const fontUri = useBundledThreeFontUri();
+    const [gltfFailed, setGltfFailed] = useState(false);
 
-    const deleteAsset = Asset.fromModule(require('../../../assets/images/delete-icon.png'));
-    const deleteIconTexture = useTexture(deleteAsset.uri);
-
-    const editAsset = Asset.fromModule(require('../../../assets/images/edit-icon.png'));
-    const editIconTexture = useTexture(editAsset.uri);
-
-    const duplicateAsset = Asset.fromModule(require('../../../assets/images/duplicate-icon.png'));
-    const duplicateIconTexture = useTexture(duplicateAsset.uri);
-
-    const eyeAsset = Asset.fromModule(require('../../../assets/images/eye-icon.png'));
-    const eyeIconTexture = useTexture(eyeAsset.uri);
-
-    const menuAsset = Asset.fromModule(require('../../../assets/images/menu-icon.png'));
-    const menuIconTexture = useTexture(menuAsset.uri);
-
-    const menuPanelAsset = Asset.fromModule(require('../../../assets/images/menu-panel.png'));
-    const menuPanelTexture = useTexture(menuPanelAsset.uri);
+    useEffect(() => {
+        setGltfFailed(false);
+    }, [localUri]);
 
     const gltfRef = useRef<THREE.Group | null>(null);
     const edgeLinesRef = useRef<THREE.LineSegments[]>([]);
@@ -1051,7 +1130,7 @@ export function DesignObject3D({
         );
     }
 
-    if (error || !localUri) {
+    if (error || !localUri || gltfFailed) {
         return (
             <Box key={obj.id} position={boxPosition} args={dimensions} {...gltfHandlers}>
                 <meshStandardMaterial attach="material" color="red" />
@@ -1091,16 +1170,18 @@ export function DesignObject3D({
          <group>
              <group position={modelPosition} rotation={[0, effectiveRotation, 0]}>
                  <group scale={fitScale}>
-                     <Suspense fallback={null}>
-                         <Gltf
-                             key={localUri}
-                             ref={handleGltfReady}
-                             src={localUri}
-                             rotation={[0, -Math.PI / 2, 0]}
-                             scale={modelScale || 1}
-                             {...gltfHandlers}
-                         />
-                     </Suspense>
+                     <GltfErrorBoundary key={localUri} onError={() => setGltfFailed(true)}>
+                         <Suspense fallback={null}>
+                             <Gltf
+                                 key={localUri}
+                                 ref={handleGltfReady}
+                                 src={localUri}
+                                 rotation={[0, -Math.PI / 2, 0]}
+                                 scale={modelScale || 1}
+                                 {...gltfHandlers}
+                             />
+                         </Suspense>
+                     </GltfErrorBoundary>
                      {additiveMeshes.map((variant) => (
                          <AdditiveVariantMesh
                              key={variant.id}
@@ -1147,16 +1228,18 @@ export function DesignObject3D({
                                  if (onDragStateChange) onDragStateChange(true);
                              }}
                          >
-                             <sprite scale={[1, 1, 1]} renderOrder={995}>
-                                 <spriteMaterial
-                                     map={dragIconTexture}
-                                     color="white"
-                                     depthTest={false}
-                                     transparent={true}
-                                 />
-                             </sprite>
+                             {dragIconTexture && (
+                                 <sprite scale={[1, 1, 1]} renderOrder={995}>
+                                     <spriteMaterial
+                                         map={dragIconTexture}
+                                         color="white"
+                                         depthTest={false}
+                                         transparent={true}
+                                     />
+                                 </sprite>
+                             )}
                          </ScreenSizer>
-                         {!optionsOpen && (
+                         {!optionsOpen && menuIconTexture && (
                             <ViewportClampedScreenSizer
                                 localAnchor={[dimensions[0] / 2, dimensions[1] + 0.15, dimensions[2] / 2]}
                                 baseSizePx={menuButtonSizePx}
@@ -1196,20 +1279,22 @@ export function DesignObject3D({
                                 preferAbove
                             >
                                 <Billboard>
-                                    <sprite
-                                        position={[0, 0, 0]}
-                                        scale={[menuPanelWidthUnits, menuPanelHeightUnits, 1]}
-                                        renderOrder={1010}
-                                    >
-                                        <spriteMaterial
-                                            map={menuPanelTexture}
-                                            depthTest={false}
-                                            depthWrite={false}
-                                            fog={false}
-                                            transparent={true}
-                                            opacity={1}
-                                        />
-                                    </sprite>
+                                    {menuPanelTexture && (
+                                        <sprite
+                                            position={[0, 0, 0]}
+                                            scale={[menuPanelWidthUnits, menuPanelHeightUnits, 1]}
+                                            renderOrder={1010}
+                                        >
+                                            <spriteMaterial
+                                                map={menuPanelTexture}
+                                                depthTest={false}
+                                                depthWrite={false}
+                                                fog={false}
+                                                transparent={true}
+                                                opacity={1}
+                                            />
+                                        </sprite>
+                                    )}
                                     <mesh
                                         position={[0, 0, 0.05]}
                                         renderOrder={1011}
@@ -1229,7 +1314,8 @@ export function DesignObject3D({
                                         <planeGeometry args={[menuPanelWidthUnits, menuPanelHeightUnits]} />
                                         <meshBasicMaterial
                                             transparent
-                                            opacity={0}
+                                            opacity={menuPanelTexture ? 0 : 0.92}
+                                            color="#ffffff"
                                             depthTest={false}
                                             depthWrite={false}
                                             fog={false}
@@ -1238,33 +1324,38 @@ export function DesignObject3D({
                                     </mesh>
                                     {menuRows.map((row) => (
                                         <group key={row.label} position={[-0.55, row.y, 0]}>
-                                            <sprite
-                                                scale={[0.28, 0.28, 0.28]}
-                                                renderOrder={1012}
-                                            >
-                                                <spriteMaterial
-                                                    map={row.icon}
+                                            {row.icon && (
+                                                <sprite
+                                                    scale={[0.28, 0.28, 0.28]}
+                                                    renderOrder={1012}
+                                                >
+                                                    <spriteMaterial
+                                                        map={row.icon}
+                                                        color={row.color}
+                                                        depthTest={false}
+                                                        depthWrite={false}
+                                                        fog={false}
+                                                        transparent={true}
+                                                    />
+                                                </sprite>
+                                            )}
+                                            {fontUri && (
+                                                <Text
+                                                    position={[0.32, 0, 0]}
+                                                    font={fontUri}
+                                                    fontSize={0.2}
                                                     color={row.color}
-                                                    depthTest={false}
-                                                    depthWrite={false}
-                                                    fog={false}
-                                                    transparent={true}
-                                                />
-                                            </sprite>
-                                            <Text
-                                                position={[0.32, 0, 0]}
-                                                fontSize={0.2}
-                                                color={row.color}
-                                                anchorX="left"
-                                                anchorY="middle"
-                                                renderOrder={1013}
-                                                material-depthTest={false}
-                                                material-depthWrite={false}
-                                                material-fog={false}
-                                                material-transparent={true}
-                                            >
-                                                {row.label}
-                                            </Text>
+                                                    anchorX="left"
+                                                    anchorY="middle"
+                                                    renderOrder={1013}
+                                                    material-depthTest={false}
+                                                    material-depthWrite={false}
+                                                    material-fog={false}
+                                                    material-transparent={true}
+                                                >
+                                                    {row.label}
+                                                </Text>
+                                            )}
                                         </group>
                                     ))}
                                 </Billboard>

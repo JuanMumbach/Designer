@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, StyleProp, StyleSheet, Text, View, ViewStyle } from "react-native";
 import Button from "../../Button";
-import { MaterialCategory, MaterialMeta, fetchMaterialVersion, MaterialData } from "../../../services/api";
+import { MaterialCategory, MaterialMeta, MaterialData } from "../../../services/api";
+import { getMaterialVersionOfflineFirst } from "../../../services/offline/catalogSync";
 import { COLORS, GLASS, RADII } from "@/constants/theme";
 import GlassSurface from "./GlassSurface";
 import Thumbnail from "../../Thumbnail";
@@ -47,7 +48,7 @@ export default function MaterialPicker({ materials, categories, onSelect, onClos
     let cancelled = false;
     Promise.all(
       missing.map(m =>
-        fetchMaterialVersion(m.id, m.lastVersion)
+        getMaterialVersionOfflineFirst(m.id, m.lastVersion)
           .then(v => (v.thumbnailURL ? ([m.id, v.thumbnailURL] as const) : null))
           .catch(() => null)
       )
@@ -86,7 +87,7 @@ export default function MaterialPicker({ materials, categories, onSelect, onClos
   const handleMaterialPress = async (material: MaterialMeta) => {
     setSelectedId(material.id);
     try {
-      const materialData = await fetchMaterialVersion(material.id, material.lastVersion);
+      const materialData = await getMaterialVersionOfflineFirst(material.id, material.lastVersion);
       await onSelect(material, materialData);
     } catch {
       setSelectedId(null);

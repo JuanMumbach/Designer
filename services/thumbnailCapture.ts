@@ -37,6 +37,7 @@ export interface CapturedImageResult {
 
 export interface ThumbnailCaptureApi {
   requestCapture: (folder?: string) => Promise<string | null>;
+  requestLocalCapture: () => Promise<{ uri: string; base64: string; bytes: Uint8Array } | null>;
   captureImage: (options: ImageCaptureRequest) => Promise<CapturedImageResult | null>;
   getCameraState: () => CameraStateSnapshot;
   setCameraState: (state: Partial<CameraStateSnapshot>) => void;
@@ -45,6 +46,7 @@ export interface ThumbnailCaptureApi {
 export function createThumbnailCaptureApi(): ThumbnailCaptureApi {
   return {
     requestCapture: () => Promise.resolve(null),
+    requestLocalCapture: () => Promise.resolve(null),
     captureImage: () => Promise.resolve(null),
     getCameraState: () => ({
       position: [0, 3, 3],
@@ -176,6 +178,9 @@ export function ThumbnailCaptureHost({
   const scene = useThree((s) => s.scene);
   const camera = useThree((s) => s.camera);
   const pendingRef = useRef<((value: string | null) => void) | null>(null);
+  const pendingLocalRef = useRef<
+    ((value: { uri: string; base64: string; bytes: Uint8Array } | null) => void) | null
+  >(null);
   const pendingImageRef = useRef<{
     options: ImageCaptureRequest;
     resolve: (value: CapturedImageResult | null) => void;
@@ -338,7 +343,8 @@ export function ThumbnailCaptureHost({
     }
 
     const resolve = pendingRef.current;
-    if (!resolve) {
+    const resolveLocal = pendingLocalRef.current;
+    if (!resolve && !resolveLocal) {
       gl.render(scene, camera);
       return;
     }
@@ -347,12 +353,15 @@ export function ThumbnailCaptureHost({
       gl.render(scene, camera);
       if (performance.now() - pendingSinceRef.current > CAPTURE_TIMEOUT_MS) {
         pendingRef.current = null;
-        resolve(null);
+        pendingLocalRef.current = null;
+        resolve?.(null);
+        resolveLocal?.(null);
       }
       return;
     }
 
     pendingRef.current = null;
+    pendingLocalRef.current = null;
     const folder = folderRef.current;
 
     const model = modelRef?.current ?? null;
@@ -411,13 +420,22 @@ export function ThumbnailCaptureHost({
 
     captureCanvasFrame(gl, scene, camera)
       .then(async (captured) => {
-        if (!captured) return null;
-        return uploadCapturedThumbnail(captured.uri, folder);
+        if (resolveLocal) {
+          resolveLocal(captured);
+        }
+        if (resolve) {
+          if (!captured) return null;
+          return uploadCapturedThumbnail(captured.uri, folder);
+        }
+        return null;
       })
-      .then(resolve)
+      .then((url) => {
+        resolve?.(url);
+      })
       .catch((err) => {
         console.warn('Thumbnail capture flow failed:', err);
-        resolve(null);
+        resolve?.(null);
+        resolveLocal?.(null);
       });
   }, 1);
 
@@ -427,6 +445,12 @@ export function ThumbnailCaptureHost({
         folderRef.current = folder;
         pendingSinceRef.current = performance.now();
         pendingRef.current = resolve;
+      });
+
+    captureApi.requestLocalCapture = () =>
+      new Promise<{ uri: string; base64: string; bytes: Uint8Array } | null>((resolve) => {
+        pendingSinceRef.current = performance.now();
+        pendingLocalRef.current = resolve;
       });
 
     captureApi.captureImage = (options: ImageCaptureRequest) =>
@@ -481,6 +505,7 @@ export function ThumbnailCaptureHost({
 
     return () => {
       captureApi.requestCapture = () => Promise.resolve(null);
+      captureApi.requestLocalCapture = () => Promise.resolve(null);
       captureApi.captureImage = () => Promise.resolve(null);
     };
   }, [captureApi, camera, controlsRef]);

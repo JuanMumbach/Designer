@@ -7,7 +7,8 @@ import {
   buildSlotIndexMaps,
   resolveMeshSlot,
 } from '@/services/materialSlots';
-import { extractGlbParts, sanitizeNodeName } from '@/services/glbParts';
+import { extractGlbParts, readGlbBytes, sanitizeNodeName } from '@/services/glbParts';
+import { assetStore } from '@/services/offline';
 import { fitScaleFromSize, measureModelSizeInParent } from '@/services/modelFit';
 import { normalizeTypeName, resolveMaterialValue } from '@/services/designMaterialDefaults';
 import { ObjectMaterialType } from '@/services/api';
@@ -218,9 +219,9 @@ async function attachGlbTextureBytes(gltf: {
 function loadGLBFromUrl(url: string): Promise<{ group: THREE.Group; bytes: Uint8Array }> {
   return new Promise<{ group: THREE.Group; bytes: Uint8Array }>(async (resolve, reject) => {
     try {
-      const response = await fetch(url);
-      const buffer = await response.arrayBuffer();
-      const bytes = new Uint8Array(buffer);
+      const localUri = await assetStore.resolveAssetUri(url).catch(() => url);
+      const bytes = await readGlbBytes(localUri);
+      const buffer = bytes.slice().buffer;
       const loader = new GLTFLoader();
       loader.parse(
         buffer,
@@ -241,16 +242,21 @@ function loadGLBFromUrl(url: string): Promise<{ group: THREE.Group; bytes: Uint8
 
 function loadTextureAsync(url: string): Promise<THREE.Texture> {
   return new Promise((resolve, reject) => {
-    const loader = new THREE.TextureLoader();
-    loader.load(
-      url,
-      (texture) => {
-        texture.userData = { ...texture.userData, sourceUrl: url };
-        resolve(texture);
-      },
-      undefined,
-      reject
-    );
+    assetStore
+      .resolveAssetUri(url)
+      .catch(() => url)
+      .then((resolvedUrl) => {
+        const loader = new THREE.TextureLoader();
+        loader.load(
+          resolvedUrl,
+          (texture) => {
+            texture.userData = { ...texture.userData, sourceUrl: resolvedUrl };
+            resolve(texture);
+          },
+          undefined,
+          reject
+        );
+      });
   });
 }
 

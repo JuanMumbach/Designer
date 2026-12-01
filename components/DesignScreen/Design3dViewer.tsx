@@ -299,7 +299,7 @@ export default function Design3dView({
     <Canvas
       shadows
       events={createLayeredEvents}
-      style={{ background: COLORS.sceneBg }}
+      style={{ flex: 1, width: '100%', height: '100%', background: COLORS.sceneBg }}
       camera={{ position: [0, 3, 3] }}
       onPointerDown={(e: any) => {
         const clientX = e.clientX ?? e.nativeEvent?.pageX ?? 0;

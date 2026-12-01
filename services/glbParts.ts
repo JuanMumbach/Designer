@@ -1,5 +1,6 @@
 import * as FileSystem from 'expo-file-system';
 import { Platform } from 'react-native';
+import { assetStore } from './offline';
 
 export interface GlbPart {
   materialIndex: number;
@@ -52,6 +53,9 @@ export async function readGlbBytes(uri: string): Promise<Uint8Array> {
       encoding: FileSystem.EncodingType.Base64,
     });
     return base64ToBytes(base64);
+  }
+  if (uri.startsWith('http://') || uri.startsWith('https://') || uri.startsWith('memory://')) {
+    return assetStore.getAssetBytes(uri);
   }
   const response = await fetch(uri);
   if (!response.ok) {

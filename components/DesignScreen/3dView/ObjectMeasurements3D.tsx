@@ -6,6 +6,7 @@ import { COLORS } from '@/constants/theme';
 import { DesignObject } from './DesignObjects';
 import { Room3dProps } from './Room3d';
 import { MeasurementSide } from '../3dViewOverlay/EditMeasurementModal';
+import { useBundledThreeFontUri } from '../../../services/threeFont';
 
 export interface ObjectDistances {
   leftDistance: number | null;
@@ -266,6 +267,7 @@ function InteractiveMeasurementBadge({
   onSelect?: () => void;
 }) {
   const [hovered, setHovered] = useState(false);
+  const fontUri = useBundledThreeFontUri();
 
   const setCursor = (cursor: string) => {
     if (Platform.OS === 'web' && typeof document !== 'undefined') {
@@ -318,26 +320,29 @@ function InteractiveMeasurementBadge({
           />
         </mesh>
 
-        <Text
-          position={[0, 0, 0.01]}
-          fontSize={fontSize}
-          color={textColor}
-          anchorX="center"
-          anchorY="middle"
-          material-depthTest={false}
-          material-depthWrite={false}
-          material-transparent={true}
-          renderOrder={999}
-          onClick={handleTrigger}
-          onPointerDown={(e) => {
-            e.stopPropagation();
-          }}
-          onPointerUp={(e) => {
-            e.stopPropagation();
-          }}
-        >
-          {label}
-        </Text>
+        {fontUri && (
+          <Text
+            position={[0, 0, 0.01]}
+            font={fontUri}
+            fontSize={fontSize}
+            color={textColor}
+            anchorX="center"
+            anchorY="middle"
+            material-depthTest={false}
+            material-depthWrite={false}
+            material-transparent={true}
+            renderOrder={999}
+            onClick={handleTrigger}
+            onPointerDown={(e) => {
+              e.stopPropagation();
+            }}
+            onPointerUp={(e) => {
+              e.stopPropagation();
+            }}
+          >
+            {label}
+          </Text>
+        )}
       </group>
     </Billboard>
   );
