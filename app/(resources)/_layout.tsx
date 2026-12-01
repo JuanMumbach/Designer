@@ -1,9 +1,20 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { Tabs } from "expo-router";
 import React from "react";
+import OfflineFeatureGuard from "@/components/Offline/OfflineFeatureGuard";
 import { COLORS } from "@/constants/theme";
+import { useAuth } from "@/services/AuthContext";
 
 export default function ResourcesLayout() {
+  const { isOffline } = useAuth();
+  if (isOffline) {
+    return (
+      <OfflineFeatureGuard
+        title="Gestión de recursos y comunidad sin conexión"
+        description="La edición de materiales, módulos y la exploración de la comunidad requieren conexión a internet."
+      />
+    );
+  }
   return (
     <Tabs
       screenOptions={{

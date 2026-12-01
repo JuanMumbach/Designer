@@ -13,7 +13,10 @@ import { COLORS, RADII } from "../../constants/theme";
 import { useAuth } from "../../services/AuthContext";
 import { fetchUser } from "../../services/api";
 import { useAccess } from "../../services/AccessContext";
+import { useOffline } from "../../services/OfflineContext";
+import { localStore } from "../../services/offline";
 import Thumbnail from "../Thumbnail";
+import WorkspaceOfflineModal from "../Offline/WorkspaceOfflineModal";
 import WorkspaceSwitcher from "./WorkspaceSwitcher";
 
 const EXPANDED_WIDTH = 220;
@@ -72,9 +75,20 @@ export default function AppSidebar() {
   const pathname = usePathname();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
-  const { user, backendUserId, signOut } = useAuth();
+  const { user, backendUserId, selectedWorkspaceId, signOut } = useAuth();
+  const {
+    isOnline,
+    isDeviceOnline,
+    isApiReachable,
+    isOfflineModeEnabled,
+    pendingSyncCount,
+    isSyncing,
+    syncNow,
+  } = useOffline();
+  const isServerUnreachable = isDeviceOnline && !isApiReachable;
   const [manuallyCollapsed, setManuallyCollapsed] = useState(false);
   const [profilePictureURL, setProfilePictureURL] = useState<string | null>(null);
+  const [offlineModalOpen, setOfflineModalOpen] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -82,15 +96,37 @@ export default function AppSidebar() {
       setProfilePictureURL(null);
       return;
     }
+    if (!isOnline) {
+      localStore
+        .getSession()
+        .then((cached) => {
+          if (!cancelled) {
+            setProfilePictureURL(cached?.userProfile?.profilePictureURL ?? null);
+          }
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }
     fetchUser(backendUserId)
       .then((p) => {
         if (!cancelled) setProfilePictureURL(p.profilePictureURL ?? null);
       })
-      .catch(() => {});
+      .catch(() => {
+        localStore
+          .getSession()
+          .then((cached) => {
+            if (!cancelled && cached?.userProfile?.profilePictureURL) {
+              setProfilePictureURL(cached.userProfile.profilePictureURL);
+            }
+          })
+          .catch(() => {});
+      });
     return () => {
       cancelled = true;
     };
-  }, [backendUserId]);
+  }, [backendUserId, isOnline]);
 
   const isNarrow = width < NARROW_BREAKPOINT;
   const collapsed = isNarrow || manuallyCollapsed;
@@ -148,6 +184,9 @@ export default function AppSidebar() {
           (item.key !== "workspace" || access.canManageApplication || access.manageableWorkspaceIds.length > 0)
         ).map((item) => {
           const active = isActive(item.prefixes);
+          const onlineOnlyBlocked =
+            !isOnline &&
+            (item.key === "assets" || item.key === "environment" || item.key === "workspace");
           return (
             <Pressable
               key={item.key}
@@ -156,6 +195,7 @@ export default function AppSidebar() {
                 collapsed && styles.itemCollapsed,
                 active && styles.itemActive,
                 pressed && styles.itemPressed,
+                onlineOnlyBlocked && styles.itemOfflineMuted,
               ]}
               onPress={() => router.push(item.href)}
               accessibilityRole="button"
@@ -168,12 +208,17 @@ export default function AppSidebar() {
                 color={active ? COLORS.primary : COLORS.textMuted}
               />
               {!collapsed && (
-                <Text
-                  numberOfLines={1}
-                  style={[styles.itemLabel, active && styles.itemLabelActive]}
-                >
-                  {item.label}
-                </Text>
+                <>
+                  <Text
+                    numberOfLines={1}
+                    style={[styles.itemLabel, active && styles.itemLabelActive]}
+                  >
+                    {item.label}
+                  </Text>
+                  {onlineOnlyBlocked && (
+                    <Ionicons name="cloud-offline-outline" size={14} color={COLORS.textFaint} />
+                  )}
+                </>
               )}
             </Pressable>
           );
@@ -181,6 +226,62 @@ export default function AppSidebar() {
       </View>
 
       <View style={styles.footer}>
+        <Pressable
+          style={({ pressed }) => [
+            styles.syncPill,
+            collapsed && styles.itemCollapsed,
+            !isOnline && styles.syncPillOffline,
+            pressed && styles.signOutPressed,
+          ]}
+          onPress={() => {
+            if (isOnline && pendingSyncCount > 0 && !isSyncing) {
+              void syncNow();
+            } else {
+              setOfflineModalOpen(true);
+            }
+          }}
+          onLongPress={() => setOfflineModalOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Estado sin conexión y sincronización"
+        >
+          <Ionicons
+            name={
+              !isOnline
+                ? "cloud-offline-outline"
+                : pendingSyncCount > 0
+                ? "cloud-upload-outline"
+                : isOfflineModeEnabled
+                ? "cloud-done-outline"
+                : "cloud-outline"
+            }
+            size={17}
+            color={
+              !isOnline || pendingSyncCount > 0
+                ? "#d97706"
+                : isOfflineModeEnabled
+                ? "#16a34a"
+                : COLORS.textMuted
+            }
+          />
+          {!collapsed && (
+            <Text style={styles.syncPillText} numberOfLines={1}>
+              {!isOnline
+                ? pendingSyncCount > 0
+                  ? `${isServerUnreachable ? "API sin conexión" : "Offline"} · ${pendingSyncCount} pend.`
+                  : isServerUnreachable
+                  ? "Servidor no disponible"
+                  : "Sin conexión"
+                : isSyncing
+                ? "Sincronizando..."
+                : pendingSyncCount > 0
+                ? `Sincronizar (${pendingSyncCount})`
+                : isOfflineModeEnabled
+                ? "Modo offline activo"
+                : "Modo offline inactivo"}
+            </Text>
+          )}
+          {collapsed && pendingSyncCount > 0 && <View style={styles.syncDot} />}
+        </Pressable>
         <Pressable
           style={({ pressed }) => [
             styles.profileItem,
@@ -224,6 +325,11 @@ export default function AppSidebar() {
           <Text style={styles.versionText}>v1.0.0</Text>
         )}
       </View>
+      <WorkspaceOfflineModal
+        visible={offlineModalOpen}
+        workspaceName={selectedWorkspaceId ? "Espacio activo" : "Espacio personal"}
+        onClose={() => setOfflineModalOpen(false)}
+      />
     </View>
   );
 }
@@ -304,6 +410,39 @@ const styles = StyleSheet.create({
   },
   itemPressed: {
     backgroundColor: COLORS.surfaceAlt,
+  },
+  itemOfflineMuted: {
+    opacity: 0.65,
+  },
+  syncPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+    borderRadius: RADII.sm,
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+  },
+  syncPillOffline: {
+    backgroundColor: COLORS.goldSoft,
+    borderColor: COLORS.goldBorder,
+  },
+  syncPillText: {
+    flex: 1,
+    fontSize: 11,
+    fontWeight: "600",
+    color: COLORS.textBody,
+  },
+  syncDot: {
+    position: "absolute",
+    top: 4,
+    right: 6,
+    width: 7,
+    height: 7,
+    borderRadius: 4,
+    backgroundColor: "#d97706",
   },
   itemLabel: {
     flex: 1,

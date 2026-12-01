@@ -1,13 +1,22 @@
 import Design3dView from "@/components/DesignScreen/Design3dViewer";
 import View3dOverlay from "@/components/DesignScreen/View3dOverlay";
 import { COLORS } from "@/constants/theme";
-import { fetchAllMaterialTypes, fetchMaterialVersion, fetchModelMaterialTypes, fetchObjectVersion, fetchProject, fetchProjectVersion, MaterialType, ObjectMaterialType } from "@/services/api";
+import { MaterialType, ObjectMaterialType } from "@/services/api";
 import { useAuth } from "@/services/AuthContext";
-import { createProjectInCloud, deserializeProjectState, loadProject, loadProjectFromCloud, ProjectStateDTO, saveProject, saveProjectToCloud, serializeProjectState } from "@/services/projectStorage";
+import { useOffline } from "@/services/OfflineContext";
+import { assetStore, localStore } from "@/services/offline";
+import {
+  getMaterialTypesOfflineFirst,
+  getMaterialVersionOfflineFirst,
+  getModelMaterialTypesOfflineFirst,
+  getObjectVersionOfflineFirst,
+} from "@/services/offline/catalogSync";
+import { projectOfflineRepo } from "@/services/offline/projectOfflineRepo";
+import { deserializeProjectState, loadProject, ProjectStateDTO, saveProject, serializeProjectState } from "@/services/projectStorage";
 import { exportSceneAsDAE, exportSceneAsGLB } from "@/services/sceneExport";
 import { useFocusEffect } from "@react-navigation/native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Alert, Platform, StyleSheet, Text, View } from "react-native";
+import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { useCurrentProject } from "../services/currentProject";
 import { collectDefaultGlobalMaterials, designMaterialsConfig, normalizeTypeName, resolveMaterialValue } from "../services/designMaterialDefaults";
 import { MaterialSlotInfo } from "../services/materialSlots";
@@ -42,6 +51,14 @@ const initialRoom3d: Room3dProps = {
 
 export default function DesignScreen({ projectId }: { projectId?: string }) {
   const { backendUserId, selectedWorkspaceId } = useAuth();
+  const {
+    isOnline,
+    conflictNotices,
+    dismissConflictNotice,
+    refreshOfflineStatus,
+    lastRemappedProject,
+    lastSyncedRevision,
+  } = useOffline();
   const { project, projectName, setProject, setProjectName, cloudSaveStatus, setCloudSaveStatus, setDesignSnapshot, defaultHandleType, setDefaultHandleType, savedViews, setSavedViews, budgetSettings, setBudgetSettings, registerBudgetEditor, registerPartsEditor } = useCurrentProject();
   const { objectTemplates, categories: objectCategories, isLoading: modelsLoading, error: modelsError, refresh: refreshObjectTemplates } = useObjectTemplates(selectedWorkspaceId ?? undefined);
   const { materials, categories: materialCategories, isLoading: materialsLoading } = useMaterials(selectedWorkspaceId ?? undefined);
@@ -70,10 +87,12 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
           objectTemplates.find((t) => t.id === obj.modelId && t.version === obj.version) ??
           objectTemplates.find((t) => t.id === obj.modelId);
         if (!template) return obj;
+        const nextModelUrl = obj.modelUrl || template.modelUrl;
         const nextVariants = template.variants ?? obj.variants;
         const nextDefaultVariants =
           template.objectProperties?.defaultVariants ?? obj.objectProperties?.defaultVariants;
         if (
+          nextModelUrl === obj.modelUrl &&
           nextVariants === obj.variants &&
           nextDefaultVariants === obj.objectProperties?.defaultVariants
         ) {
@@ -82,6 +101,7 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
         anyChanged = true;
         return {
           ...obj,
+          modelUrl: nextModelUrl,
           variants: nextVariants,
           objectProperties:
             nextDefaultVariants !== undefined
@@ -230,8 +250,12 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
     const getModelUrl = async (modelId: string, version: number) => {
       const template = objectTemplates.find(t => t.id === modelId && t.version === version);
       if (template) return template.modelUrl;
-      const storedVersion = await fetchObjectVersion(modelId, version);
-      return storedVersion.fileURL;
+      try {
+        const storedVersion = await getObjectVersionOfflineFirst(modelId, version);
+        return storedVersion.fileURL;
+      } catch {
+        return objectTemplates.find(t => t.id === modelId)?.modelUrl;
+      }
     };
 
     const { room, objects, globalMaterials: loadedGlobalMaterials, defaultHandleType: loadedDefaultHandle, budgetSettings: loadedBudget, savedViews: loadedSavedViews } = await deserializeProjectState(projectData, getModelUrl);
@@ -285,7 +309,7 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
         );
       }
       try {
-        const v = await fetchObjectVersion(obj.modelId, obj.version);
+        const v = await getObjectVersionOfflineFirst(obj.modelId, obj.version);
         const parsedProps = parseObjectProperties(v?.objectProperties);
         const mergedProps = parsedProps?.defaultVariants
           ? { ...(obj.objectProperties ?? {}), defaultVariants: parsedProps.defaultVariants }
@@ -398,9 +422,12 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
           continue;
         }
         try {
-          const data = await fetchMaterialVersion(materialId, meta.lastVersion);
+          const data = await getMaterialVersionOfflineFirst(materialId, meta.lastVersion);
+          const resolvedTextureUri = await assetStore
+            .resolveAssetUri(data.fileURL)
+            .catch(() => data.fileURL);
           resolved[materialId] = {
-            fileURL: data.fileURL,
+            fileURL: resolvedTextureUri,
             scaleU: data.scaleU,
             scaleV: data.scaleV,
             version: meta.lastVersion,
@@ -446,7 +473,7 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
     let cancelled = false;
     (async () => {
       try {
-        const types = await fetchAllMaterialTypes();
+        const types = await getMaterialTypesOfflineFirst();
         if (!cancelled) setMaterialTypes(types);
       } catch (err) {
         console.warn('Could not fetch material types:', err);
@@ -480,7 +507,7 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
         const modelId = key.substring(0, colonIndex);
         const version = Number(key.substring(colonIndex + 1));
         try {
-          const rows = await fetchModelMaterialTypes(modelId, version);
+          const rows = await getModelMaterialTypesOfflineFirst(modelId, version);
           if (cancelled) return;
           setSlotTypesByModel(prev => {
             if (prev[key] && prev[key].length === rows.length) return prev;
@@ -550,30 +577,37 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
     setDefaultHandleType(null);
     setProject(null);
     try {
-      const project = await fetchProject(id);
+      const { project: loadedProject, projectState } =
+        await projectOfflineRepo.loadProjectOfflineFirst(id);
       if (generation !== projectLoadGenerationRef.current) return;
-      if (!project.lastVersion) {
+      if (!loadedProject.lastVersion || !projectState) {
         loadedProjectIdRef.current = id;
         pendingBaselineCaptureRef.current = true;
-        setProject(project);
-        setCloudSaveStatus('saved', false);
-        Alert.alert('Info', 'This project has no saved versions.');
+        setProject(loadedProject);
+        setCloudSaveStatus(
+          loadedProject.syncStatus === 'pending' ? 'saved_offline' : 'saved',
+          false
+        );
+        if (!loadedProject.lastVersion) {
+          Alert.alert('Info', 'This project has no saved versions.');
+        }
         return;
       }
-      const version = await fetchProjectVersion(project.id, project.lastVersion);
-      const projectState = await loadProjectFromCloud(version.fileURL);
+      await applyProjectData(projectState, generation);
       if (generation !== projectLoadGenerationRef.current) return;
-      if (projectState) {
-        await applyProjectData(projectState, generation);
-        if (generation !== projectLoadGenerationRef.current) return;
-        loadedProjectIdRef.current = id;
-        pendingBaselineCaptureRef.current = true;
-        setProject(project);
-        setCloudSaveStatus('saved', false);
-      }
+      loadedProjectIdRef.current = loadedProject.id;
+      pendingBaselineCaptureRef.current = true;
+      setProject(loadedProject);
+      setCloudSaveStatus(
+        loadedProject.syncStatus === 'pending' ? 'saved_offline' : 'saved',
+        false
+      );
     } catch (err) {
-      console.error('Cloud load failed:', err);
-      Alert.alert('Error', 'Failed to load project from cloud.');
+      console.error('Project load failed:', err);
+      Alert.alert(
+        'Error',
+        err instanceof Error ? err.message : 'Failed to load project.'
+      );
     } finally {
       if (generation === projectLoadGenerationRef.current) setIsProjectLoading(false);
     }
@@ -600,7 +634,7 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
     if (pendingBaselineCaptureRef.current || lastSavedFingerprintRef.current === null) {
       lastSavedFingerprintRef.current = fingerprint;
       pendingBaselineCaptureRef.current = false;
-      if (cloudSaveStatus !== 'saved') {
+      if (cloudSaveStatus !== 'saved' && cloudSaveStatus !== 'saved_offline') {
         setCloudSaveStatus('saved', false);
       }
       return;
@@ -610,6 +644,29 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
       setCloudSaveStatus('unsaved_changes', true);
     }
   }, [project, isProjectLoading, room3d, designObjects, globalMaterials, budgetSettings, savedViews, defaultHandleType, cloudSaveStatus, setCloudSaveStatus, getStateFingerprint]);
+
+  useEffect(() => {
+    if (!project || !lastRemappedProject) return;
+    if (project.id === lastRemappedProject.localId) {
+      loadedProjectIdRef.current = lastRemappedProject.project.id;
+      setProject(lastRemappedProject.project);
+    }
+  }, [lastRemappedProject, project, setProject]);
+
+  useEffect(() => {
+    if (!project) return;
+    let active = true;
+    localStore.getProject(project.id).then((latest) => {
+      if (!active || !latest) return;
+      if (latest.syncStatus === 'synced' && cloudSaveStatus === 'saved_offline') {
+        setProject(latest);
+        setCloudSaveStatus('saved', true);
+      }
+    }).catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [lastSyncedRevision, project, cloudSaveStatus, setProject, setCloudSaveStatus]);
 
   const handleSaveProjectCloud = useCallback(async () => {
     if (isSavingCloudRef.current) return;
@@ -622,46 +679,48 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
     try {
       const projectState = serializeProjectState(room3d, designObjects, globalMaterials, budgetSettings, savedViews, defaultHandleType);
       const fingerprint = getStateFingerprint(projectState);
-      const thumbnailURL = (await captureApi.requestCapture('thumbnails/projects')) || undefined;
+      const capturedThumbnail = await captureApi.requestLocalCapture();
       if (!project) {
-        const result = await createProjectInCloud(projectState, {
+        const savedLocal = await projectOfflineRepo.saveNewProjectOfflineFirst({
+          projectState,
           name: (projectName || '').trim() || 'Untitled',
-          workspaceId: selectedWorkspaceId ?? undefined,
+          workspaceId: selectedWorkspaceId ?? null,
           creatorId: backendUserId,
-          thumbnailURL,
+          capturedThumbnail,
+        });
+        loadedProjectIdRef.current = savedLocal.id;
+        lastSavedFingerprintRef.current = fingerprint;
+        pendingBaselineCaptureRef.current = false;
+        setProject(savedLocal);
+        setCloudSaveStatus(isOnline ? 'saved_offline' : 'saved_offline', true);
+      } else {
+        const savedLocal = await projectOfflineRepo.saveProjectVersionOfflineFirst({
+          projectId: project.id,
+          projectState,
+          creatorId: backendUserId,
+          capturedThumbnail,
         });
         lastSavedFingerprintRef.current = fingerprint;
         pendingBaselineCaptureRef.current = false;
-        setProject(result.project);
-        setCloudSaveStatus('saved', true);
-      } else {
-        await saveProjectToCloud(
-          projectState,
-          project.id,
-          backendUserId,
-          undefined,
-          undefined,
-          thumbnailURL
-        );
-        lastSavedFingerprintRef.current = fingerprint;
-        pendingBaselineCaptureRef.current = false;
-        setCloudSaveStatus('saved', true);
+        setProject(savedLocal);
+        setCloudSaveStatus('saved_offline', true);
       }
+      await refreshOfflineStatus();
     } catch (err) {
-      console.error('Cloud save failed:', err);
-      Alert.alert('Error', 'Failed to save project to cloud.');
+      console.error('Save failed:', err);
+      Alert.alert('Error', 'Failed to save project.');
       setCloudSaveStatus(project ? 'unsaved_changes' : 'not_saved', false);
     } finally {
       isSavingCloudRef.current = false;
     }
-  }, [backendUserId, room3d, designObjects, globalMaterials, budgetSettings, savedViews, defaultHandleType, getStateFingerprint, captureApi, project, projectName, selectedWorkspaceId, setProject, setCloudSaveStatus]);
+  }, [backendUserId, room3d, designObjects, globalMaterials, budgetSettings, savedViews, defaultHandleType, getStateFingerprint, captureApi, project, projectName, selectedWorkspaceId, setProject, setCloudSaveStatus, isOnline, refreshOfflineStatus]);
 
   useEffect(() => {
     if (!projectId) return;
-    if (objectTemplates.length === 0) return;
+    if (modelsLoading) return;
     if (loadedProjectIdRef.current === projectId) return;
     loadProjectById(projectId);
-  }, [projectId, objectTemplates, loadProjectById]);
+  }, [projectId, modelsLoading, loadProjectById]);
 
   useEffect(() => {
     if (!movingObject) {
@@ -838,13 +897,7 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
   }
 
   return (
-    <View
-      style={{
-        flex: 1,
-        justifyContent: "center",
-        alignItems: "center",
-      }}
-    >
+    <View style={styles.screenContainer}>
       <Design3dView
         {...{ room3d }}
         onWallContextMenu={handleWallContextMenu}
@@ -925,11 +978,31 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
           <Text style={styles.loadingProjectText}>Loading project...</Text>
         </View>
       )}
+
+      {project &&
+        conflictNotices
+          .filter((notice) => notice.projectId === project.id)
+          .map((notice) => (
+            <View key={notice.projectId} style={styles.conflictBanner}>
+              <Text style={styles.conflictText}>
+                Se detectó una versión más reciente en la nube. Tus cambios sin conexión se conservaron como v{notice.version}.
+              </Text>
+              <Pressable onPress={() => dismissConflictNotice(notice.projectId)} style={styles.conflictDismiss}>
+                <Text style={styles.conflictDismissText}>Entendido</Text>
+              </Pressable>
+            </View>
+          ))}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
+  screenContainer: {
+    flex: 1,
+    width: '100%',
+    height: '100%',
+    alignSelf: 'stretch',
+  },
   pickerOverlay: {
     position: 'absolute',
     top: 0,
@@ -946,5 +1019,39 @@ const styles = StyleSheet.create({
     fontSize: 14,
     fontWeight: '600',
     color: COLORS.white,
+  },
+  conflictBanner: {
+    position: 'absolute',
+    top: 12,
+    left: 12,
+    right: 12,
+    zIndex: 180,
+    backgroundColor: '#fffbeb',
+    borderWidth: 1,
+    borderColor: '#f59e0b',
+    borderRadius: 10,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  conflictText: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: '600',
+    color: '#92400e',
+  },
+  conflictDismiss: {
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 6,
+    backgroundColor: '#fef3c7',
+  },
+  conflictDismissText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#92400e',
   },
 });

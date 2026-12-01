@@ -1,11 +1,22 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { Tabs } from "expo-router";
 import React from "react";
+import OfflineFeatureGuard from "@/components/Offline/OfflineFeatureGuard";
 import { useAccess } from "../../services/AccessContext";
+import { useAuth } from "../../services/AuthContext";
 import { COLORS } from "@/constants/theme";
 
 export default function WorkspaceLayout() {
   const access = useAccess();
+  const { isOffline } = useAuth();
+  if (isOffline) {
+    return (
+      <OfflineFeatureGuard
+        title="Administración de espacios sin conexión"
+        description="La gestión de workspaces, roles, usuarios y tipos de material requiere conexión a internet."
+      />
+    );
+  }
   return (
     <Tabs
       screenOptions={{

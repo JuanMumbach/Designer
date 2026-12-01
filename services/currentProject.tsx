@@ -29,7 +29,12 @@ export interface DesignSnapshot {
   defaultHandleType?: string | null;
 }
 
-export type CloudSaveStatus = 'not_saved' | 'saving' | 'saved' | 'unsaved_changes';
+export type CloudSaveStatus =
+  | 'not_saved'
+  | 'saving'
+  | 'saved'
+  | 'saved_offline'
+  | 'unsaved_changes';
 
 interface CurrentProjectContextValue {
   project: Project | null;
@@ -100,7 +105,7 @@ export function CurrentProjectProvider({ children }: { children: React.ReactNode
     setCloudSaveStatusState(status);
     if (showMessage) {
       setCloudSaveMessageTick((prev) => prev + 1);
-    } else if (status === 'saved' || status === 'unsaved_changes') {
+    } else if (status === 'saved' || status === 'saved_offline' || status === 'unsaved_changes') {
       setCloudSaveMessageTick(0);
     }
   }, []);

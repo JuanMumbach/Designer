@@ -11,8 +11,9 @@ import {
   TextInput,
   View,
 } from "react-native";
-import { renameProject } from "@/services/api";
+import { projectOfflineRepo } from "@/services/offline/projectOfflineRepo";
 import { useCurrentProject } from "@/services/currentProject";
+import { useOffline } from "@/services/OfflineContext";
 import { COLORS } from "@/constants/theme";
 
 const MESSAGE_VISIBLE_MS = 3000;
@@ -26,7 +27,9 @@ export default function ProjectNameEditor() {
     setProjectName,
     cloudSaveStatus,
     cloudSaveMessageTick,
+    setCloudSaveStatus,
   } = useCurrentProject();
+  const { refreshOfflineStatus } = useOffline();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
   const submittedRef = useRef(false);
@@ -95,9 +98,14 @@ export default function ProjectNameEditor() {
     if (trimmed === "" || trimmed === project.name) return;
 
     const current = project;
-    renameProject({ id: current.id, name: trimmed })
-      .then(() => {
-        setProject({ ...current, name: trimmed });
+    projectOfflineRepo
+      .renameProjectOfflineFirst(current.id, trimmed)
+      .then((updated) => {
+        setProject({ ...current, ...updated, name: trimmed });
+        if (updated.syncStatus === "pending") {
+          setCloudSaveStatus("saved_offline", true);
+        }
+        void refreshOfflineStatus();
       })
       .catch((err) => {
         console.error("Rename failed:", err);
@@ -123,6 +131,17 @@ export default function ProjectNameEditor() {
           <ActivityIndicator size="small" color={COLORS.textMuted} style={styles.spinner} />
           <Text style={styles.statusText} numberOfLines={1}>
             Saving...
+          </Text>
+        </View>
+      );
+    }
+
+    if (cloudSaveStatus === "saved_offline") {
+      return (
+        <View style={styles.statusContainer}>
+          <Ionicons name="cloud-upload-outline" size={14} color="#d97706" />
+          <Text style={[styles.statusText, styles.statusTextUnsaved]} numberOfLines={1}>
+            Guardado local (pendiente)
           </Text>
         </View>
       );

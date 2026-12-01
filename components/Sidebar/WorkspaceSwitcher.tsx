@@ -17,7 +17,7 @@ import Thumbnail from "../Thumbnail";
 const PERSONAL_LABEL = "Espacio personal";
 
 export default function WorkspaceSwitcher({ collapsed }: { collapsed: boolean }) {
-  const { selectedWorkspaceId, selectWorkspace } = useAuth();
+  const { selectedWorkspaceId, selectWorkspace, isOffline } = useAuth();
   const { myWorkspaces, isLoading, error } = useWorkspaces();
   const [open, setOpen] = useState(false);
   const [anchor, setAnchor] = useState<{
@@ -37,11 +37,11 @@ export default function WorkspaceSwitcher({ collapsed }: { collapsed: boolean })
   const currentName = currentWorkspace?.name ?? PERSONAL_LABEL;
 
   useEffect(() => {
-    if (isLoading || error || selectedWorkspaceId === null) return;
+    if (isLoading || error || isOffline || selectedWorkspaceId === null) return;
     if (!myWorkspaces.some((ws) => ws.id === selectedWorkspaceId)) {
       selectWorkspace(null);
     }
-  }, [isLoading, error, myWorkspaces, selectedWorkspaceId, selectWorkspace]);
+  }, [isLoading, error, isOffline, myWorkspaces, selectedWorkspaceId, selectWorkspace]);
 
   const handleToggle = () => {
     if (open) {

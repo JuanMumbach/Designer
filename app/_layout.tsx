@@ -1,10 +1,14 @@
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import React from 'react';
+import React, { useEffect } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { AuthProvider, useAuth } from '../services/AuthContext';
 import { COLORS } from '../constants/theme';
 import { AccessProvider, useAccess } from '../services/AccessContext';
+import { OfflineProvider } from '../services/OfflineContext';
+import { registerServiceWorker } from '../services/offline/swRegistration';
+import { preloadBundled3dAssets } from '../services/threeFont';
 import AppSidebar from '../components/Sidebar/AppSidebar';
 
 function RootNavigator() {
@@ -62,9 +66,19 @@ function RootNavigator() {
 }
 
 export default function RootLayout() {
+  useEffect(() => {
+    registerServiceWorker();
+    void preloadBundled3dAssets();
+    void Ionicons.loadFont().catch(() => {});
+  }, []);
+
   return (
     <AuthProvider>
-      <AccessProvider><RootNavigator /></AccessProvider>
+      <AccessProvider>
+        <OfflineProvider>
+          <RootNavigator />
+        </OfflineProvider>
+      </AccessProvider>
     </AuthProvider>
   );
 }
