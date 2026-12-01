@@ -53,6 +53,8 @@ export default function WorkspaceOfflineModal({
     isPreparingWorkspace,
   } = useOffline();
   const isServerUnreachable = isDeviceOnline && !isApiReachable;
+  const isPendingOfflineDownload =
+    !isOnline && isOfflineModeEnabled && !workspaceMeta?.lastPreparedAtUtc && !isPreparingWorkspace;
 
   const progressRatio =
     prepareProgress && prepareProgress.total > 0
@@ -99,6 +101,22 @@ export default function WorkspaceOfflineModal({
               <View style={[styles.switchThumb, isOfflineModeEnabled && styles.switchThumbActive]} />
             </Pressable>
           </View>
+
+          {isPendingOfflineDownload && (
+            <View style={styles.pendingBanner}>
+              <Ionicons
+                name="cloud-offline-outline"
+                size={18}
+                color="#d97706"
+                style={styles.pendingBannerIcon}
+              />
+              <Text style={styles.pendingBannerText}>
+                {isServerUnreachable
+                  ? 'El modo sin conexión estará disponible cuando la aplicación vuelva a conectarse con el servidor y se descarguen los archivos necesarios.'
+                  : 'El modo sin conexión estará disponible cuando la aplicación vuelva a conectarse a internet y se descarguen los archivos necesarios.'}
+              </Text>
+            </View>
+          )}
 
           <View style={styles.statsBox}>
             <View style={styles.statRow}>
@@ -295,6 +313,26 @@ const styles = StyleSheet.create({
   },
   switchThumbActive: {
     alignSelf: 'flex-end',
+  },
+  pendingBanner: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 8,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: RADII.md,
+    backgroundColor: COLORS.goldSoft,
+    borderWidth: 1,
+    borderColor: COLORS.goldBorder,
+  },
+  pendingBannerIcon: {
+    marginTop: 1,
+  },
+  pendingBannerText: {
+    flex: 1,
+    fontSize: 12,
+    color: COLORS.textBody,
+    lineHeight: 17,
   },
   statsBox: {
     backgroundColor: COLORS.bgAlt,
