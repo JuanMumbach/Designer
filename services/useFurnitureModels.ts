@@ -1,18 +1,17 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from './AuthContext';
 import { ObjectTemplate } from '../components/DesignScreen/3dView/DesignObjects';
 import {
   addObjectShortcut,
   cloneObject,
-  fetchAllCategories,
-  fetchObjectCatalog,
-  fetchObjectVersion,
   fetchPublicObjectModels,
   removeObjectShortcut,
   ObjectCategory,
   ObjectModel,
   ObjectProperties,
 } from './api';
+import { networkMonitor } from './offline';
+import { getWorkspaceCatalogObjectsOfflineFirst } from './offline/catalogSync';
 import { parseDefaultVariantsSegment } from './variants';
 
 export function parseObjectProperties(raw: unknown): ObjectProperties | undefined {
@@ -70,62 +69,42 @@ export function useObjectTemplates(workspaceId?: string) {
   const [categories, setCategories] = useState<ObjectCategory[]>([]);
   const [publicObjects, setPublicObjects] = useState<ObjectModel[]>([]);
   const [publicObjectsLoading, setPublicObjectsLoading] = useState(false);
+  const [publicError, setPublicError] = useState<Error | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
+  const hasLoadedRef = useRef(false);
 
   const load = useCallback(async (silent = false) => {
     if (!backendUserId) return;
     try {
       if (!silent) setIsLoading(true);
+      if (!silent) setError(null);
+      const { categories: categoriesData, templates } =
+        await getWorkspaceCatalogObjectsOfflineFirst(workspaceId ?? null, backendUserId, {
+          forceRefresh: silent,
+        });
+      hasLoadedRef.current = true;
       setError(null);
-
-      const objectModels: ObjectModel[] = await fetchObjectCatalog(workspaceId, backendUserId);
-
-      let categoriesData: ObjectCategory[] = [];
-      try {
-        categoriesData = await fetchAllCategories();
-      } catch (catErr) {
-        console.warn('Failed to fetch categories:', catErr);
-      }
-
       setCategories(categoriesData);
-
-      const templatesArray: ObjectTemplate[] = [];
-
-      for (const model of objectModels) {
-        try {
-          const version = await fetchObjectVersion(model.id);
-
-          templatesArray.push({
-            id: model.id,
-            version: version.version,
-            name: model.name,
-            modelUrl: version.fileURL,
-            thumbnailUrl: version.thumbnailURL || undefined,
-            width: version.sizeX,
-            height: version.sizeY,
-            depth: version.sizeZ,
-            categoryId: model.categoryId || undefined,
-            variants: version.variants,
-            objectProperties: parseObjectProperties(version.objectProperties),
-          });
-        } catch (versionError) {
-          console.warn(`Failed to fetch version for model ${model.id}:`, versionError);
-        }
-      }
-
-      setObjectTemplates(templatesArray);
+      setObjectTemplates(templates);
     } catch (err) {
-      setError(err as Error);
+      if (!silent || !hasLoadedRef.current) {
+        setError(err as Error);
+      }
     } finally {
       if (!silent) setIsLoading(false);
     }
   }, [workspaceId, backendUserId]);
 
   const loadPublic = useCallback(async () => {
-    if (!workspaceId) return;
+    if (!workspaceId || !networkMonitor.isOnline()) {
+      setPublicObjects([]);
+      setPublicError(null);
+      return;
+    }
     try {
       setPublicObjectsLoading(true);
+      setPublicError(null);
       const data = await fetchPublicObjectModels(workspaceId);
       const seen = new Set<string>();
       setPublicObjects(data.filter((o) => {
@@ -134,21 +113,16 @@ export function useObjectTemplates(workspaceId?: string) {
         return true;
       }));
     } catch (err) {
-      setError(err as Error);
+      setPublicError(err as Error);
     } finally {
       setPublicObjectsLoading(false);
     }
   }, [workspaceId]);
 
   useEffect(() => {
+    hasLoadedRef.current = false;
     load();
   }, [load]);
-
-  useEffect(() => {
-    if (workspaceId) {
-      loadPublic();
-    }
-  }, [workspaceId, loadPublic]);
 
   const clone = useCallback(
     async (body: { sourceId: string; versionId: number; creatorId: string }) => {
@@ -192,6 +166,7 @@ export function useObjectTemplates(workspaceId?: string) {
     categories,
     publicObjects,
     publicObjectsLoading,
+    publicError,
     isLoading,
     error,
     refresh: load,

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   fetchAllObjectMaterialTypes,
-  fetchAllMaterialTypes,
   MaterialType,
   ObjectMaterialType,
 } from './api';
+import { networkMonitor } from './offline';
+import { getMaterialTypesOfflineFirst } from './offline/catalogSync';
 
 export interface MaterialTypeUsage {
   slotCount: number;
@@ -27,8 +28,8 @@ export function useMaterialTypes() {
       setIsLoading(true);
       setError(null);
       const [typesData, slotsData] = await Promise.all([
-        fetchAllMaterialTypes(),
-        fetchAllObjectMaterialTypes(),
+        getMaterialTypesOfflineFirst(),
+        networkMonitor.isOnline() ? fetchAllObjectMaterialTypes().catch(() => []) : Promise.resolve([]),
       ]);
       setMaterialTypes(typesData);
       setSlots(slotsData);

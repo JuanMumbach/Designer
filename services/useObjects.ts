@@ -3,20 +3,25 @@ import { useAuth } from './AuthContext';
 import {
   addObjectShortcut,
   cloneObject,
-  fetchAllCategories,
-  fetchObjectCatalog,
   fetchPublicObjectModels,
   removeObjectShortcut,
   ObjectModel,
   ObjectCategory,
 } from './api';
+import { networkMonitor } from './offline';
+import { getWorkspaceCatalogObjectsOfflineFirst } from './offline/catalogSync';
 
-export function useObjects(workspaceId?: string) {
+export function useObjects(
+  workspaceId?: string,
+  options?: { includePublic?: boolean }
+) {
+  const includePublic = options?.includePublic ?? false;
   const { backendUserId } = useAuth();
   const [objects, setObjects] = useState<ObjectModel[]>([]);
   const [categories, setCategories] = useState<ObjectCategory[]>([]);
   const [publicObjects, setPublicObjects] = useState<ObjectModel[]>([]);
   const [publicObjectsLoading, setPublicObjectsLoading] = useState(false);
+  const [publicError, setPublicError] = useState<Error | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
 
@@ -25,10 +30,8 @@ export function useObjects(workspaceId?: string) {
     try {
       setIsLoading(true);
       setError(null);
-      const [objectsData, categoriesData] = await Promise.all([
-        fetchObjectCatalog(workspaceId, backendUserId),
-        fetchAllCategories(),
-      ]);
+      const { objects: objectsData, categories: categoriesData } =
+        await getWorkspaceCatalogObjectsOfflineFirst(workspaceId ?? null, backendUserId);
       const seen = new Set<string>();
       setObjects(objectsData.filter((o) => {
         if (seen.has(o.id)) return false;
@@ -44,9 +47,14 @@ export function useObjects(workspaceId?: string) {
   }, [workspaceId, backendUserId]);
 
   const loadPublic = useCallback(async () => {
-    if (!workspaceId) return;
+    if (!workspaceId || !networkMonitor.isOnline()) {
+      setPublicObjects([]);
+      setPublicError(null);
+      return;
+    }
     try {
       setPublicObjectsLoading(true);
+      setPublicError(null);
       setPublicObjects([]);
       const data = await fetchPublicObjectModels(workspaceId);
       const seen = new Set<string>();
@@ -56,7 +64,7 @@ export function useObjects(workspaceId?: string) {
         return true;
       }));
     } catch (err) {
-      setError(err as Error);
+      setPublicError(err as Error);
     } finally {
       setPublicObjectsLoading(false);
     }
@@ -67,10 +75,12 @@ export function useObjects(workspaceId?: string) {
   }, [load]);
 
   useEffect(() => {
-    if (workspaceId) {
+    if (includePublic && workspaceId && networkMonitor.isOnline()) {
       loadPublic();
+    } else {
+      setPublicObjects([]);
     }
-  }, [workspaceId, loadPublic]);
+  }, [includePublic, workspaceId, loadPublic]);
 
   const clone = useCallback(
     async (body: { sourceId: string; versionId: number; creatorId: string }) => {
@@ -114,6 +124,7 @@ export function useObjects(workspaceId?: string) {
     categories,
     publicObjects,
     publicObjectsLoading,
+    publicError,
     isLoading,
     error,
     refresh: load,

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { fetchAllWorkspaces, Workspace } from './api';
+import { Workspace } from './api';
+import { getWorkspacesOfflineFirst } from './offline/catalogSync';
 
 
 export function useWorkspaces() {
@@ -11,7 +12,7 @@ export function useWorkspaces() {
     try {
       setIsLoading(true);
       setError(null);
-      const data = await fetchAllWorkspaces();
+      const data = await getWorkspacesOfflineFirst();
       setWorkspaces(data);
     } catch (err) {
       setError(err as Error);

@@ -7,7 +7,12 @@ import MaterialPartsEditor, { materialPartDrafts, readMaterialPartDrafts } from 
 import { COLORS } from '../../constants/theme';
 import { useAccess } from '../../services/AccessContext';
 import { useAuth } from '../../services/AuthContext';
-import { fetchMaterialCatalog, fetchModelMaterialTypes, fetchObjectVersion, MaterialMeta, ObjectMaterialType, ObjectVersion } from '../../services/api';
+import { MaterialMeta, ObjectMaterialType, ObjectVersion } from '../../services/api';
+import {
+  getModelMaterialTypesOfflineFirst,
+  getObjectVersionOfflineFirst,
+  getWorkspaceMaterialsOfflineFirst,
+} from '../../services/offline/catalogSync';
 import { calculateDesignBudget, formatBudgetAmount, ModelBudgetEntry, resolveBudgetMaterial } from '../../services/budget';
 import { calculatePartsBudget, formatArea, MaterialPart } from '../../services/materialParts';
 import { useCurrentProject } from '../../services/currentProject';
@@ -94,12 +99,15 @@ export default function BudgetScreen() {
     setError(undefined);
     if (!backendUserId) { setLoading(false); return () => { active = false; }; }
     (async () => {
-      const materials = await fetchMaterialCatalog(selectedWorkspaceId ?? undefined, backendUserId);
+      const { materials } = await getWorkspaceMaterialsOfflineFirst(selectedWorkspaceId ?? null, backendUserId);
       const models = await Promise.all((modelKeys ? modelKeys.split('|') : []).map(async (key) => {
         const colon = key.lastIndexOf(':');
         const id = key.slice(0, colon);
         const version = Number(key.slice(colon + 1));
-        const [data, slots] = await Promise.all([fetchObjectVersion(id, version), fetchModelMaterialTypes(id, version)]);
+        const [data, slots] = await Promise.all([
+          getObjectVersionOfflineFirst(id, version),
+          getModelMaterialTypesOfflineFirst(id, version),
+        ]);
         return { key, data, slots };
       }));
       if (active) setCatalog({ scope, materials, versions: Object.fromEntries(models.map((model) => [model.key, model.data])), slots: Object.fromEntries(models.map((model) => [model.key, model.slots])) });

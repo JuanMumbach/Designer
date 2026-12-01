@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { fetchModelMaterialTypes, ObjectMaterialType } from './api';
+import { ObjectMaterialType } from './api';
+import { getModelMaterialTypesOfflineFirst } from './offline/catalogSync';
 
 export function useModelMaterialTypes(objectModelId: string | null, version: number | null) {
   const [materialTypes, setMaterialTypes] = useState<ObjectMaterialType[]>([]);
@@ -16,7 +17,7 @@ export function useModelMaterialTypes(objectModelId: string | null, version: num
     try {
       setIsLoading(true);
       setError(null);
-      const data = await fetchModelMaterialTypes(objectModelId, version);
+      const data = await getModelMaterialTypesOfflineFirst(objectModelId, version);
       setMaterialTypes(data);
     } catch (err) {
       setError(err as Error);

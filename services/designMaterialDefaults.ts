@@ -5,7 +5,8 @@ import {
   GlobalMaterials,
   MaterialOverrides,
 } from '@/components/DesignScreen/3dView/DesignObjects';
-import { fetchMaterialVersion, MaterialMeta, MaterialType } from './api';
+import { MaterialMeta, MaterialType } from './api';
+import { getMaterialVersionOfflineFirst } from './offline/catalogSync';
 
 export interface DesignMaterialSlot {
   key: string;
@@ -112,7 +113,7 @@ export async function resolveDefaultSlotTextures(
       const meta = metaById.get(materialId);
       if (meta) {
         try {
-          const data = await fetchMaterialVersion(materialId, meta.lastVersion);
+          const data = await getMaterialVersionOfflineFirst(materialId, meta.lastVersion);
           if (data?.fileURL) {
             applied = {
               fileURL: data.fileURL,

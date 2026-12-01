@@ -62,8 +62,8 @@ export default function CommunityExplorer() {
   const [query, setQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
-  const objectsQuery = useObjects(selectedWorkspaceId ?? undefined);
-  const materialsQuery = useMaterials(selectedWorkspaceId ?? undefined);
+  const objectsQuery = useObjects(selectedWorkspaceId ?? undefined, { includePublic: true });
+  const materialsQuery = useMaterials(selectedWorkspaceId ?? undefined, { includePublic: true });
 
   useEffect(() => {
     let mounted = true;
@@ -155,7 +155,9 @@ export default function CommunityExplorer() {
   const loading = kind === 'objects'
     ? objectsQuery.publicObjectsLoading
     : materialsQuery.publicMaterialsLoading;
-  const queryError = kind === 'objects' ? objectsQuery.error : materialsQuery.error;
+  const queryError = kind === 'objects'
+    ? (objectsQuery.error ?? objectsQuery.publicError)
+    : (materialsQuery.error ?? materialsQuery.publicError);
 
   const groups = useMemo((): CatalogueGroup[] => {
     const needle = query.trim().toLocaleLowerCase();

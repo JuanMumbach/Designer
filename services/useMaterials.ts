@@ -3,20 +3,25 @@ import { useAuth } from './AuthContext';
 import {
   addMaterialShortcut,
   cloneMaterial,
-  fetchAllMaterialCategories,
-  fetchMaterialCatalog,
   fetchPublicMaterials,
   removeMaterialShortcut,
   MaterialCategory,
   MaterialMeta,
 } from './api';
+import { networkMonitor } from './offline';
+import { getWorkspaceMaterialsOfflineFirst } from './offline/catalogSync';
 
-export function useMaterials(workspaceId?: string) {
+export function useMaterials(
+  workspaceId?: string,
+  options?: { includePublic?: boolean }
+) {
+  const includePublic = options?.includePublic ?? false;
   const { backendUserId } = useAuth();
   const [materials, setMaterials] = useState<MaterialMeta[]>([]);
   const [categories, setCategories] = useState<MaterialCategory[]>([]);
   const [publicMaterials, setPublicMaterials] = useState<MaterialMeta[]>([]);
   const [publicMaterialsLoading, setPublicMaterialsLoading] = useState(false);
+  const [publicError, setPublicError] = useState<Error | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
 
@@ -25,10 +30,8 @@ export function useMaterials(workspaceId?: string) {
       setIsLoading(true);
       setError(null);
 
-      const [materialsData, categoriesData] = await Promise.all([
-        fetchMaterialCatalog(workspaceId, backendUserId ?? ''),
-        fetchAllMaterialCategories(),
-      ]);
+      const { materials: materialsData, categories: categoriesData } =
+        await getWorkspaceMaterialsOfflineFirst(workspaceId ?? null, backendUserId ?? '');
 
       const seen = new Set<string>();
       setMaterials(materialsData.filter((m) => {
@@ -45,9 +48,14 @@ export function useMaterials(workspaceId?: string) {
   }, [workspaceId, backendUserId]);
 
   const loadPublic = useCallback(async () => {
-    if (!workspaceId) return;
+    if (!workspaceId || !networkMonitor.isOnline()) {
+      setPublicMaterials([]);
+      setPublicError(null);
+      return;
+    }
     try {
       setPublicMaterialsLoading(true);
+      setPublicError(null);
       setPublicMaterials([]);
       const data = await fetchPublicMaterials(workspaceId);
       const seen = new Set<string>();
@@ -57,7 +65,7 @@ export function useMaterials(workspaceId?: string) {
         return true;
       }));
     } catch (err) {
-      setError(err as Error);
+      setPublicError(err as Error);
     } finally {
       setPublicMaterialsLoading(false);
     }
@@ -68,10 +76,12 @@ export function useMaterials(workspaceId?: string) {
   }, [load]);
 
   useEffect(() => {
-    if (workspaceId) {
+    if (includePublic && workspaceId && networkMonitor.isOnline()) {
       loadPublic();
+    } else {
+      setPublicMaterials([]);
     }
-  }, [workspaceId, loadPublic]);
+  }, [includePublic, workspaceId, loadPublic]);
 
   const clone = useCallback(
     async (body: { sourceId: string; versionId: number; creatorId: string }) => {
@@ -115,6 +125,7 @@ export function useMaterials(workspaceId?: string) {
     categories,
     publicMaterials,
     publicMaterialsLoading,
+    publicError,
     isLoading,
     error,
     refresh: load,
