@@ -372,6 +372,17 @@ export interface NetworkMonitor {
   reportApiSuccess(): void;
 }
 
+export const DEFAULT_OFFLINE_MODE_ENABLED = true;
+
+export function resolveWorkspaceOfflineEnabled(
+  meta: WorkspaceSyncMeta | null | undefined
+): boolean {
+  if (meta?.offlineEnabled !== undefined) {
+    return meta.offlineEnabled;
+  }
+  return DEFAULT_OFFLINE_MODE_ENABLED;
+}
+
 export function scopeKeyForWorkspace(workspaceId?: string | null): string {
   return workspaceId && workspaceId.trim() ? workspaceId : '__personal__';
 }

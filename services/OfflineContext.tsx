@@ -18,8 +18,10 @@ import { defaultSyncManager, registerSyncAuthHandler } from './offline/syncManag
 import { preloadBundled3dAssets } from './threeFont';
 import {
   AssetCacheStats,
+  DEFAULT_OFFLINE_MODE_ENABLED,
   LocalProjectRecord,
   ProjectConflictNotice,
+  resolveWorkspaceOfflineEnabled,
   scopeKeyForWorkspace,
   WorkspaceSyncMeta,
 } from './offline/types';
@@ -57,7 +59,7 @@ const OfflineContext = createContext<OfflineContextValue>({
   isApiReachable: true,
   isCheckingConnection: false,
   checkConnectionNow: async () => true,
-  isOfflineModeEnabled: false,
+  isOfflineModeEnabled: DEFAULT_OFFLINE_MODE_ENABLED,
   setOfflineModeEnabled: async () => {},
   pendingSyncCount: 0,
   failedSyncCount: 0,
@@ -78,12 +80,6 @@ const OfflineContext = createContext<OfflineContextValue>({
   lastRemappedProject: null,
 });
 
-function resolveOfflineEnabled(meta: WorkspaceSyncMeta | null): boolean {
-  if (!meta) return false;
-  if (meta.offlineEnabled !== undefined) return meta.offlineEnabled;
-  return !!meta.lastPreparedAtUtc;
-}
-
 const BACKGROUND_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 
 export function OfflineProvider({ children }: { children: React.ReactNode }) {
@@ -96,7 +92,8 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
     networkMonitor.isApiReachable()
   );
   const [isCheckingConnection, setIsCheckingConnection] = useState(false);
-  const [isOfflineModeEnabled, setIsOfflineModeEnabled] = useState(false);
+  const [isOfflineModeEnabled, setIsOfflineModeEnabled] = useState(DEFAULT_OFFLINE_MODE_ENABLED);
+  const [hydratedScopeKey, setHydratedScopeKey] = useState<string | null>(null);
   const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [failedSyncCount, setFailedSyncCount] = useState(0);
   const [isSyncing, setIsSyncing] = useState(false);
@@ -115,6 +112,10 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
     project: LocalProjectRecord;
   } | null>(null);
 
+  const activeScopeKey = scopeKeyForWorkspace(selectedWorkspaceId);
+  const isScopeHydrated = hydratedScopeKey === activeScopeKey;
+  const activeScopeKeyRef = useRef(activeScopeKey);
+  activeScopeKeyRef.current = activeScopeKey;
   const prepareAbortRef = useRef<AbortController | null>(null);
   const preparingScopeRef = useRef<string | null>(null);
 
@@ -135,14 +136,20 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
     const failedOps = outbox.filter((o) => o.status === 'failed');
     setFailedSyncCount(failedOps.length);
     setLastSyncError(failedOps[0]?.lastError ?? null);
-    setWorkspaceMeta(meta);
-    setIsOfflineModeEnabled(resolveOfflineEnabled(meta));
-    setWorkspaceStats(stats);
 
     const activeConflicts = projects
       .map((p) => p.conflictNotice)
       .filter((c): c is ProjectConflictNotice => !!c && !c.dismissed);
     setConflictNotices(activeConflicts);
+
+    if (activeScopeKeyRef.current !== scopeKey) {
+      return;
+    }
+
+    setWorkspaceMeta(meta);
+    setIsOfflineModeEnabled(resolveWorkspaceOfflineEnabled(meta));
+    setWorkspaceStats(stats);
+    setHydratedScopeKey(scopeKey);
   }, [selectedWorkspaceId]);
 
   const runBackgroundAssetPrepare = useCallback(
@@ -204,7 +211,7 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
       await refreshOfflineStatus();
     }
     const meta = await localStore.getSyncMeta(scopeKey).catch(() => null);
-    if (resolveOfflineEnabled(meta)) {
+    if (resolveWorkspaceOfflineEnabled(meta)) {
       void runBackgroundAssetPrepare(workspaceId);
     }
   }, [user, backendUserId, selectedWorkspaceId, ensureFreshAuth, refreshOfflineStatus, runBackgroundAssetPrepare]);
@@ -240,7 +247,14 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
   }, [selectedWorkspaceId, refreshOfflineStatus]);
 
   useEffect(() => {
-    if (!user || !backendUserId || !isWorkspaceReady || !isOnline || !isOfflineModeEnabled) {
+    if (
+      !user ||
+      !backendUserId ||
+      !isWorkspaceReady ||
+      !isOnline ||
+      !isScopeHydrated ||
+      !isOfflineModeEnabled
+    ) {
       return;
     }
     const workspaceId = selectedWorkspaceId ?? null;
@@ -260,6 +274,7 @@ export function OfflineProvider({ children }: { children: React.ReactNode }) {
     backendUserId,
     isWorkspaceReady,
     isOnline,
+    isScopeHydrated,
     isOfflineModeEnabled,
     selectedWorkspaceId,
     lastSyncedRevision,

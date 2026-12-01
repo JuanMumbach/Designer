@@ -1341,3 +1341,161 @@ test('api.ts reports API unreachability on network errors and 503s, and recovery
     global.fetch = originalFetch;
   }
 });
+
+test('offline mode defaults to enabled and preserves explicit opt-out across catalog syncs', async () => {
+  assert.equal(offlineTypes.DEFAULT_OFFLINE_MODE_ENABLED, true);
+  assert.equal(offlineTypes.resolveWorkspaceOfflineEnabled(null), true);
+  assert.equal(offlineTypes.resolveWorkspaceOfflineEnabled(undefined), true);
+  assert.equal(
+    offlineTypes.resolveWorkspaceOfflineEnabled({
+      scopeKey: 'ws-1',
+      workspaceId: 'ws-1',
+      lastCatalogSyncUtc: null,
+      lastPreparedAtUtc: null,
+      preparedAssetCount: 0,
+      preparedBytes: 0,
+    }),
+    true
+  );
+  assert.equal(
+    offlineTypes.resolveWorkspaceOfflineEnabled({
+      scopeKey: 'ws-1',
+      workspaceId: 'ws-1',
+      offlineEnabled: false,
+      lastCatalogSyncUtc: null,
+      lastPreparedAtUtc: '2026-11-30T10:00:00Z',
+      preparedAssetCount: 0,
+      preparedBytes: 0,
+    }),
+    false
+  );
+
+  const { store, assets, network, catalogSyncMod } = createSyncHarness({ initialOnline: true });
+  const emptyDelta = (workspaceId) => ({
+    serverTimestampUtc: '2026-11-30T12:00:00.000Z',
+    workspaceId,
+    isFullSnapshot: true,
+    objectModels: [],
+    objectVersions: [],
+    objectVariants: [],
+    objectMaterialTypes: [],
+    objectCategories: [],
+    materials: [],
+    materialDatas: [],
+    materialTypes: [],
+    materialCategories: [],
+    shortcutObjectIds: [],
+    shortcutMaterialIds: [],
+    deletedObjectIds: [],
+    deletedObjectVersions: [],
+    deletedObjectVariantIds: [],
+    deletedObjectMaterialTypes: [],
+    deletedObjectCategoryIds: [],
+    deletedMaterialIds: [],
+    deletedMaterialDatas: [],
+    deletedMaterialTypeIds: [],
+    deletedMaterialCategoryIds: [],
+    removedShortcutObjectIds: [],
+    removedShortcutMaterialIds: [],
+  });
+
+  const deps = {
+    localStore: store,
+    assetStore: assets,
+    networkMonitor: network,
+    fetchCatalogSync: async (wid) => emptyDelta(wid ?? null),
+  };
+
+  await catalogSyncMod.syncWorkspaceCatalog('ws-default', 'user-1', deps);
+  const defaultMeta = await store.getSyncMeta('ws-default');
+  assert.equal(defaultMeta.offlineEnabled, true);
+
+  await store.saveSyncMeta({
+    scopeKey: 'ws-optout',
+    workspaceId: 'ws-optout',
+    offlineEnabled: false,
+    lastCatalogSyncUtc: null,
+    lastPreparedAtUtc: null,
+    preparedAssetCount: 0,
+    preparedBytes: 0,
+  });
+  await catalogSyncMod.syncWorkspaceCatalog('ws-optout', 'user-1', deps);
+  const optOutMeta = await store.getSyncMeta('ws-optout');
+  assert.equal(optOutMeta.offlineEnabled, false);
+});
+
+test('listProjectsForWorkspace caches project thumbnails by default and skips caching when offline mode is disabled', async () => {
+  const { store, network, projectOfflineRepoMod } = createSyncHarness({
+    initialDeviceOnline: true,
+    initialApiReachable: false,
+  });
+
+  const resolveCalls = [];
+  const trackingAssets = {
+    async hasAsset() {
+      return false;
+    },
+    async resolveAssetUri(remoteUrl, _cacheKey, workspaceScopeKey) {
+      resolveCalls.push({ remoteUrl, workspaceScopeKey });
+      return `cached://${remoteUrl}`;
+    },
+  };
+
+  await store.saveProject({
+    id: 'proj-default',
+    name: 'Default Workspace Project',
+    createdAt: '2026-11-30T10:00:00Z',
+    lastUpdate: '2026-11-30T10:00:00Z',
+    lastVersion: 1,
+    workspaceId: 'ws-default',
+    creatorId: 'user-1',
+    syncStatus: 'synced',
+    latestThumbnailUri: 'https://cdn.example.com/default-thumb.png',
+  });
+  await store.saveProject({
+    id: 'proj-optout',
+    name: 'Opt-out Workspace Project',
+    createdAt: '2026-11-30T10:00:00Z',
+    lastUpdate: '2026-11-30T10:00:00Z',
+    lastVersion: 1,
+    workspaceId: 'ws-optout',
+    creatorId: 'user-1',
+    syncStatus: 'synced',
+    latestThumbnailUri: 'https://cdn.example.com/optout-thumb.png',
+  });
+  await store.saveSyncMeta({
+    scopeKey: 'ws-optout',
+    workspaceId: 'ws-optout',
+    offlineEnabled: false,
+    lastCatalogSyncUtc: null,
+    lastPreparedAtUtc: null,
+    preparedAssetCount: 0,
+    preparedBytes: 0,
+  });
+
+  const repo = projectOfflineRepoMod.createProjectOfflineRepo({
+    localStore: store,
+    assetStore: trackingAssets,
+    networkMonitor: network,
+    triggerSync: () => {},
+  });
+
+  const defaultRes = await repo.listProjectsForWorkspace('ws-default');
+  assert.equal(
+    defaultRes.thumbnails['proj-default'],
+    'cached://https://cdn.example.com/default-thumb.png'
+  );
+  assert.deepEqual(resolveCalls, [
+    {
+      remoteUrl: 'https://cdn.example.com/default-thumb.png',
+      workspaceScopeKey: 'ws-default',
+    },
+  ]);
+
+  const optOutRes = await repo.listProjectsForWorkspace('ws-optout');
+  assert.equal(
+    optOutRes.thumbnails['proj-optout'],
+    'https://cdn.example.com/optout-thumb.png'
+  );
+  assert.equal(resolveCalls.length, 1);
+});

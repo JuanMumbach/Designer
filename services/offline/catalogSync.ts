@@ -30,6 +30,7 @@ import {
   CatalogSyncResponseDto,
   LocalStore,
   NetworkMonitor,
+  resolveWorkspaceOfflineEnabled,
   scopeKeyForWorkspace,
   WorkspaceSyncMeta,
 } from './types';
@@ -83,7 +84,7 @@ export async function syncWorkspaceCatalog(
     const nextMeta: WorkspaceSyncMeta = {
       scopeKey,
       workspaceId,
-      offlineEnabled: meta?.offlineEnabled,
+      offlineEnabled: resolveWorkspaceOfflineEnabled(meta),
       lastCatalogSyncUtc: delta.serverTimestampUtc,
       lastPreparedAtUtc: meta?.lastPreparedAtUtc ?? null,
       preparedAssetCount: meta?.preparedAssetCount ?? 0,
@@ -423,7 +424,7 @@ export async function prepareWorkspaceForOffline(
   const nextMeta: WorkspaceSyncMeta = {
     scopeKey,
     workspaceId,
-    offlineEnabled: prevMeta?.offlineEnabled ?? true,
+    offlineEnabled: resolveWorkspaceOfflineEnabled(prevMeta),
     lastCatalogSyncUtc: prevMeta?.lastCatalogSyncUtc ?? new Date().toISOString(),
     lastPreparedAtUtc: new Date().toISOString(),
     preparedAssetCount: stats.assetCount,

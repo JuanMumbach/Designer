@@ -13,6 +13,7 @@ import {
   LocalProjectVersionRecord,
   LocalStore,
   NetworkMonitor,
+  resolveWorkspaceOfflineEnabled,
   scopeKeyForWorkspace,
 } from './types';
 
@@ -90,11 +91,7 @@ export function createProjectOfflineRepo(deps: ProjectOfflineRepoDeps = defaultR
 
       const scopeKey = scopeKeyForWorkspace(workspaceId);
       const syncMeta = await deps.localStore.getSyncMeta(scopeKey);
-      const offlineModeEnabled = syncMeta
-        ? syncMeta.offlineEnabled !== undefined
-          ? syncMeta.offlineEnabled
-          : !!syncMeta.lastPreparedAtUtc
-        : false;
+      const offlineModeEnabled = resolveWorkspaceOfflineEnabled(syncMeta);
       const persistThumbScope = offlineModeEnabled ? scopeKey : undefined;
 
       const resolveThumbnailUri = async (candidate: string): Promise<string> => {
