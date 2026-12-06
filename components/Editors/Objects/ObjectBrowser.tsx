@@ -19,6 +19,7 @@ import {
   MaterialMeta,
   MaterialType,
   ObjectCategory,
+  ObjectMaterialType,
   ObjectModel,
   ObjectVersion,
   renameObject,
@@ -45,6 +46,7 @@ import { COLORS } from '@/constants/theme';
 import { ModelBudgetEntry } from '../../../services/budget';
 import { MaterialPart, materialPartsArea } from '../../../services/materialParts';
 import { ObjectVariant } from '../../../services/variants';
+import { ParametricModelDefinition } from '../../../services/parametricModel';
 
 const VIEW_MODE_KEY = '@catalogue:objectsViewMode';
 const UNCATEGORIZED_KEY = '__none__';
@@ -70,6 +72,8 @@ interface SlotAssignmentRequest {
   objectId: string;
   fileUrl: string;
   pendingVersion: PendingVersionData;
+  parametricDefinition?: ParametricModelDefinition;
+  existingSlotTypes?: ObjectMaterialType[];
 }
 
 function getCategoryPath(
@@ -129,6 +133,10 @@ export default function ObjectBrowser({
   const [slotTextures, setSlotTextures] = useState<
     Record<number, AppliedMaterial> | null
   >(null);
+  const [parametricPreview, setParametricPreview] = useState<{
+    definition: ParametricModelDefinition;
+    values?: Record<string, number>;
+  } | null>(null);
   const assignmentVersionCreatedRef = useRef(false);
 
 
@@ -246,9 +254,14 @@ export default function ObjectBrowser({
 
       if (changed) {
         if (data.fileURL) {
+          const existingSlotTypes = current
+            ? await fetchModelMaterialTypes(editingObject.id, current.version).catch(() => [])
+            : [];
           request = {
             objectId: editingObject.id,
             fileUrl: data.fileURL,
+            parametricDefinition: data.parametricDefinition,
+            existingSlotTypes,
             pendingVersion: {
               fileURL: data.fileURL,
               sizeX: parseFloat(data.sizeX) || 1,
@@ -285,6 +298,7 @@ export default function ObjectBrowser({
         request = {
           objectId: meta.id,
           fileUrl: data.fileURL,
+          parametricDefinition: data.parametricDefinition,
           pendingVersion: {
             fileURL: data.fileURL,
             sizeX: parseFloat(data.sizeX) || 1,
@@ -362,6 +376,7 @@ export default function ObjectBrowser({
     setEditingObjectVersion(null);
     setShowCreator(false);
     setPreviewUri(null);
+    setParametricPreview(null);
     setPreviewVariants([]);
     onRefresh();
   };
@@ -445,6 +460,7 @@ export default function ObjectBrowser({
     setEditingDataFailed(false);
     setShowCreator(false);
     setPreviewUri(null);
+    setParametricPreview(null);
     setPreviewVariants([]);
   };
 
@@ -503,6 +519,8 @@ export default function ObjectBrowser({
         fileUrl={pendingSlotAssignment.fileUrl}
         materialTypes={materialTypes ?? []}
         materials={materials}
+        parametricDefinition={pendingSlotAssignment.parametricDefinition}
+        existingSlotTypes={pendingSlotAssignment.existingSlotTypes}
         onHighlightSlot={setHighlightSlot}
         onSlotTexturesChange={setSlotTextures}
         onSave={handleAssignmentSave}
@@ -569,6 +587,7 @@ export default function ObjectBrowser({
         onClose={closeEditor}
         onPreviewUriChange={(uri) => setPreviewUri(uri)}
         onPreviewVariantsChange={setPreviewVariants}
+        onParametricPreviewChange={setParametricPreview}
       />
     );
   };
@@ -577,6 +596,7 @@ export default function ObjectBrowser({
     <View style={styles.previewColumn}>
       <ObjectPreview
         uri={previewUri}
+        parametricPreview={parametricPreview}
         variants={previewVariants}
         highlightSlot={highlightSlot}
         captureApi={captureApi}

@@ -17,6 +17,7 @@ import {
 import {
   compareVariantGroups,
   getVariantHandleTypeKey,
+  isVariantParametric,
   ObjectVariant,
   parseDefaultVariantsSegment,
   parseVariantProperties,
@@ -62,6 +63,9 @@ export default function ObjectVariantsSection({
         rawProps = verData.objectProperties;
       } else if (verData.objectProperties && typeof verData.objectProperties === 'object') {
         const parts: string[] = [];
+        if (verData.objectProperties.geometryType) {
+          parts.push(`geometryType:${verData.objectProperties.geometryType}`);
+        }
         if (verData.objectProperties.movingBehaviour) {
           parts.push(`moving-behavior:${verData.objectProperties.movingBehaviour}`);
         }
@@ -310,6 +314,11 @@ export default function ObjectVariantsSection({
                               {v.mode === 'replace' ? 'Reemplazo' : '+ Aditiva'}
                             </Text>
                           </View>
+                          {isVariantParametric(v) && (
+                            <View style={styles.parametricBadge}>
+                              <Text style={styles.parametricBadgeText}>Paramétrico</Text>
+                            </View>
+                          )}
                           {defaultVariants[group.group] === v.id && (
                             <View style={styles.defaultBadge}>
                               <Text style={styles.defaultBadgeText}>Predeterminada</Text>
@@ -524,6 +533,17 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
     color: COLORS.textHeading,
+  },
+  parametricBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: RADII.sm,
+    backgroundColor: 'rgba(139, 92, 246, 0.15)',
+  },
+  parametricBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#6d28d9',
   },
   defaultBadge: {
     paddingHorizontal: 6,

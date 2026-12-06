@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import {
+  createObjectMaterialType,
   deleteObjectMaterialType,
   fetchObjectVersion,
   MaterialType,
@@ -42,6 +43,11 @@ export default function ModelSlotsSection({
 
   const [editKey, setEditKey] = useState<EditKey | null>(null);
   const [editDraft, setEditDraft] = useState<EditDraft | null>(null);
+  const [addingSlot, setAddingSlot] = useState<{
+    slotText: string;
+    displayName: string;
+    materialTypeId: string;
+  } | null>(null);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -74,6 +80,56 @@ export default function ModelSlotsSection({
     setEditKey(null);
     setEditDraft(null);
     onHighlightSlot?.(null);
+  };
+
+  const startAddSlot = () => {
+    const nextSlotNum = slots.reduce((max, s) => Math.max(max, s.slot), -1) + 1;
+    const defaultType =
+      materialTypes.find((t) => t.name.toLowerCase().trim() === "default") ?? materialTypes[0];
+    setEditKey(null);
+    setEditDraft(null);
+    setAddingSlot({
+      slotText: String(nextSlotNum),
+      displayName: `Slot ${nextSlotNum}`,
+      materialTypeId: defaultType?.id ?? "",
+    });
+  };
+
+  const handleSaveNewSlot = async () => {
+    if (!addingSlot || version === null) return;
+    const parsedSlot = Number(addingSlot.slotText.trim());
+    if (!Number.isInteger(parsedSlot) || parsedSlot < 0 || parsedSlot > 1000) {
+      Alert.alert("Validation", "Slot number must be an integer between 0 and 1000.");
+      return;
+    }
+    if (slots.some((s) => s.slot === parsedSlot)) {
+      Alert.alert("Validation", `Slot ${parsedSlot} is already configured.`);
+      return;
+    }
+    if (!addingSlot.displayName.trim()) {
+      Alert.alert("Validation", "Display name is required.");
+      return;
+    }
+    if (!addingSlot.materialTypeId) {
+      Alert.alert("Validation", "A material type is required.");
+      return;
+    }
+    setSaving(true);
+    try {
+      await createObjectMaterialType({
+        objectModelId: objectId,
+        version,
+        slot: parsedSlot,
+        materialTypeId: addingSlot.materialTypeId,
+        displayName: addingSlot.displayName.trim(),
+      });
+      setAddingSlot(null);
+      await refresh();
+    } catch {
+      Alert.alert("Error", "Failed to add the slot.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   const handleSaveEdit = async () => {
@@ -126,6 +182,11 @@ export default function ModelSlotsSection({
     <View>
       <View style={styles.headerRow}>
         <Text style={styles.sectionTitle}>Material Slots</Text>
+        {!disabled && version !== null && materialTypes.length > 0 && !addingSlot && (
+          <Pressable style={styles.addSlotButton} onPress={startAddSlot}>
+            <Text style={styles.addSlotButtonText}>+ Agregar slot</Text>
+          </Pressable>
+        )}
       </View>
 
       {loadError && (
@@ -221,6 +282,65 @@ export default function ModelSlotsSection({
         </View>
       )}
 
+      {addingSlot && (
+        <View style={styles.form}>
+          <Text style={styles.label}>Slot *</Text>
+          <TextInput
+            style={styles.input}
+            value={addingSlot.slotText}
+            onChangeText={(text) => setAddingSlot((prev) => (prev ? { ...prev, slotText: text } : prev))}
+            keyboardType="number-pad"
+            placeholder="0"
+          />
+
+          <Text style={styles.label}>Display Name *</Text>
+          <TextInput
+            style={styles.input}
+            value={addingSlot.displayName}
+            onChangeText={(text) => setAddingSlot((prev) => (prev ? { ...prev, displayName: text } : prev))}
+            placeholder="Estante, Puerta..."
+          />
+
+          <Text style={styles.label}>Material Type *</Text>
+          <View style={styles.chipRow}>
+            {materialTypes.map((type) => (
+              <Pressable
+                key={type.id}
+                style={[
+                  styles.chip,
+                  addingSlot.materialTypeId === type.id && styles.chipActive,
+                ]}
+                onPress={() =>
+                  setAddingSlot((prev) =>
+                    prev ? { ...prev, materialTypeId: type.id } : prev
+                  )
+                }
+              >
+                <Text
+                  style={[
+                    styles.chipText,
+                    addingSlot.materialTypeId === type.id && styles.chipTextActive,
+                  ]}
+                >
+                  {type.name}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+
+          <View style={styles.formActions}>
+            <Pressable style={styles.saveButton} onPress={handleSaveNewSlot} disabled={saving}>
+              <Text style={styles.saveButtonText}>
+                {saving ? "Saving..." : "Add Slot"}
+              </Text>
+            </Pressable>
+            <Pressable style={styles.cancelButton} onPress={() => setAddingSlot(null)}>
+              <Text style={styles.cancelButtonLabel}>Cancel</Text>
+            </Pressable>
+          </View>
+        </View>
+      )}
+
     </View>
   );
 }
@@ -239,6 +359,17 @@ const styles = StyleSheet.create({
     color: "#374151",
     textTransform: "uppercase",
     letterSpacing: 0.5,
+  },
+  addSlotButton: {
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 6,
+    backgroundColor: "#2563eb",
+  },
+  addSlotButtonText: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#ffffff",
   },
   errorText: {
     fontSize: 12,

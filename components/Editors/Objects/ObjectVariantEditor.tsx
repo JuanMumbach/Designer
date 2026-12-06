@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import { COLORS, RADII } from '../../../constants/theme';
@@ -6,11 +6,29 @@ import FormPanel, { formStyles } from '../FormPanel';
 import Toggle from '../../Toggle';
 import BudgetEntriesEditor, { budgetEntryDrafts, readBudgetEntryDrafts } from '../../DesignScreen/Budget/BudgetEntriesEditor';
 import MaterialPartsEditor, { materialPartDrafts, readMaterialPartDrafts } from './MaterialPartsEditor';
+import ParametricModelEditor from './ParametricModelEditor';
 import { useAuth } from '../../../services/AuthContext';
-import { uploadFileToFirebase } from '../../../services/firebaseSetup';
-import { createObjectVariant, updateObjectVariant } from '../../../services/api';
+import { uploadBytesToFirebase, uploadFileToFirebase } from '../../../services/firebaseSetup';
+import {
+  createObjectMaterialType,
+  createObjectVariant,
+  MaterialType,
+  updateObjectVariant,
+} from '../../../services/api';
 import { ModelBudgetEntry } from '../../../services/budget';
 import { MaterialPart } from '../../../services/materialParts';
+import {
+  createDefaultParametricDefinition,
+  evaluateParametricModel,
+  GeometryType,
+  ParametricModelDefinition,
+  resolveGeometryType,
+  validateParametricDefinition,
+} from '../../../services/parametricModel';
+import {
+  loadParametricModelFromUri,
+  serializeParametricDefinitionBytes,
+} from '../../../services/parametricLoader';
 import {
   BudgetEntriesDelta,
   defaultHandleGroupLabel,
@@ -26,6 +44,37 @@ import {
 
 type VariantTab = 'general' | 'model' | 'parts' | 'costs';
 
+function buildInitialVariantParametricDef(
+  baseDef?: ParametricModelDefinition
+): ParametricModelDefinition {
+  if (!baseDef) return createDefaultParametricDefinition();
+  const units = baseDef.units;
+  const thicknessVar = baseDef.variables.find((v) => v.key === 'thickness');
+  const widthVar = baseDef.variables.find((v) => v.key === 'width');
+  const depthVar = baseDef.variables.find((v) => v.key === 'depth');
+  return {
+    schemaVersion: 1,
+    units,
+    variables: baseDef.variables.map((v) => ({ ...v })),
+    slots: baseDef.slots ? baseDef.slots.map((s) => ({ ...s })) : undefined,
+    boards: [
+      {
+        id: 'variant_board_1',
+        name: 'Placa variante',
+        position: { x: 0, y: 0, z: 0 },
+        size: {
+          width: widthVar ? 'width' : (units === 'm' ? 0.6 : units === 'cm' ? 60 : 600),
+          height: thicknessVar ? 'thickness' : (units === 'm' ? 0.018 : units === 'cm' ? 1.8 : 18),
+          depth: depthVar ? 'depth' : (units === 'm' ? 0.5 : units === 'cm' ? 50 : 500),
+        },
+        materialSlot: baseDef.slots?.[0]?.slot ?? 0,
+        grain: 'auto',
+        includeInCutList: true,
+      },
+    ],
+  };
+}
+
 export default function ObjectVariantEditor({
   objectId,
   version,
@@ -33,9 +82,13 @@ export default function ObjectVariantEditor({
   baseParts,
   baseEntries,
   slots,
+  materialTypes,
+  baseParametricDefinition,
   onClose,
   onSaved,
   onPreviewUriChange,
+  onParametricPreviewChange,
+  onHighlightSlot,
 }: {
   objectId: string;
   version: number;
@@ -43,15 +96,25 @@ export default function ObjectVariantEditor({
   baseParts: MaterialPart[];
   baseEntries: ModelBudgetEntry[];
   slots: { slot: number; displayName: string }[];
+  materialTypes?: MaterialType[];
+  baseParametricDefinition?: ParametricModelDefinition;
   onClose: () => void;
   onSaved: () => void;
   onPreviewUriChange?: (uri: string | null) => void;
+  onParametricPreviewChange?: (
+    preview: { definition: ParametricModelDefinition; values?: Record<string, number> } | null
+  ) => void;
+  onHighlightSlot?: (slot: number | null) => void;
 }) {
   const { backendUserId } = useAuth();
   const parsed = variant ? parseVariantProperties(variant.variantProperties) : undefined;
+  const initialGeometryType: GeometryType = variant
+    ? resolveGeometryType(variant.variantProperties, variant.fileURL)
+    : 'glb';
   const [tab, setTab] = useState<VariantTab>('general');
   const [name, setName] = useState(variant?.name ?? '');
   const [mode, setMode] = useState<'additive' | 'replace'>(variant?.mode ?? 'additive');
+  const [geometryType, setGeometryType] = useState<GeometryType>(initialGeometryType);
   const [group, setGroup] = useState(parsed?.baseGroup || parsed?.group || 'handles');
   const [handlePosition, setHandlePosition] = useState(parsed?.handlePosition || '');
   const [label, setLabel] = useState(parsed?.label || 'Tiradores');
@@ -59,6 +122,19 @@ export default function ObjectVariantEditor({
   const [allowNone, setAllowNone] = useState(parsed?.allowNone ?? true);
   const [fileURL] = useState(variant?.fileURL ?? '');
   const [pickedFile, setPickedFile] = useState<{ uri: string; name: string } | null>(null);
+  const [parametricDef, setParametricDef] = useState<ParametricModelDefinition>(() =>
+    buildInitialVariantParametricDef(baseParametricDefinition)
+  );
+  const [parametricPreviewValues, setParametricPreviewValues] = useState<Record<string, number>>(() => {
+    const defaults: Record<string, number> = {};
+    for (const v of buildInitialVariantParametricDef(baseParametricDefinition).variables) {
+      defaults[v.key] = v.defaultValue;
+    }
+    return defaults;
+  });
+  const [parametricLoading, setParametricLoading] = useState(false);
+  const [parametricLoadError, setParametricLoadError] = useState<string | null>(null);
+  const loadedParametricSnapshotRef = useRef<string | null>(null);
   const [removedParts, setRemovedParts] = useState<Set<string>>(
     () => new Set(variant?.materialPartsDelta?.remove ?? [])
   );
@@ -68,6 +144,80 @@ export default function ObjectVariantEditor({
   const [addedParts, setAddedParts] = useState(() => materialPartDrafts(variant?.materialPartsDelta?.add ?? []));
   const [addedEntries, setAddedEntries] = useState(() => budgetEntryDrafts(variant?.budgetEntriesDelta?.add ?? []));
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!variant?.fileURL || initialGeometryType !== 'parametric') return;
+    let active = true;
+    setParametricLoading(true);
+    setParametricLoadError(null);
+    loadParametricModelFromUri(variant.fileURL)
+      .then((def) => {
+        if (!active) return;
+        setParametricDef(def);
+        loadedParametricSnapshotRef.current = JSON.stringify(def);
+        const defaults: Record<string, number> = {};
+        for (const v of def.variables) {
+          defaults[v.key] = v.defaultValue;
+        }
+        setParametricPreviewValues(defaults);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setParametricLoadError(
+          err instanceof Error ? err.message : 'No se pudo cargar la definición paramétrica de la variante.'
+        );
+      })
+      .finally(() => {
+        if (active) setParametricLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [variant?.fileURL, initialGeometryType]);
+
+  useEffect(() => {
+    if (geometryType === 'parametric') {
+      onParametricPreviewChange?.({
+        definition: parametricDef,
+        values: parametricPreviewValues,
+      });
+    } else {
+      onParametricPreviewChange?.(null);
+      if (pickedFile) {
+        onPreviewUriChange?.(pickedFile.uri);
+      } else if (fileURL && resolveGeometryType(variant?.variantProperties, fileURL) === 'glb') {
+        onPreviewUriChange?.(fileURL);
+      } else {
+        onPreviewUriChange?.(null);
+      }
+    }
+  }, [
+    geometryType,
+    parametricDef,
+    parametricPreviewValues,
+    pickedFile,
+    fileURL,
+    variant?.variantProperties,
+    onParametricPreviewChange,
+    onPreviewUriChange,
+  ]);
+
+  const effectiveSlots = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const s of slots) {
+      map.set(s.slot, s.displayName);
+    }
+    if (geometryType === 'parametric') {
+      for (const s of evaluateParametricModel(parametricDef).slots) {
+        if (!map.has(s.slot)) {
+          map.set(s.slot, s.displayName);
+        }
+      }
+    }
+    return [...map.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([slot, displayName]) => ({ slot, displayName }));
+  }, [slots, geometryType, parametricDef]);
 
   const normalizedPos = isHandleVariantGroup(group)
     ? normalizeHandlePosition(handlePosition)
@@ -105,14 +255,62 @@ export default function ObjectVariantEditor({
   };
 
   const handleClose = () => {
+    onParametricPreviewChange?.(null);
     onPreviewUriChange?.(null);
     onClose();
+  };
+
+  const handleCopyBaseVariablesAndSlots = () => {
+    if (!baseParametricDefinition) return;
+    const existingKeys = new Set(parametricDef.variables.map((v) => v.key));
+    const mergedVars = [
+      ...parametricDef.variables,
+      ...baseParametricDefinition.variables
+        .filter((v) => !existingKeys.has(v.key))
+        .map((v) => ({ ...v })),
+    ];
+    const slotMap = new Map<number, string>();
+    for (const s of parametricDef.slots ?? []) slotMap.set(s.slot, s.name);
+    for (const s of baseParametricDefinition.slots ?? []) {
+      if (!slotMap.has(s.slot)) slotMap.set(s.slot, s.name);
+    }
+    const mergedSlots = [...slotMap.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([slot, sName]) => ({ slot, name: sName }));
+    setParametricDef({
+      ...parametricDef,
+      units: baseParametricDefinition.units,
+      variables: mergedVars,
+      ...(mergedSlots.length > 0 ? { slots: mergedSlots } : {}),
+    });
+    const nextPreview = { ...parametricPreviewValues };
+    for (const v of mergedVars) {
+      if (nextPreview[v.key] === undefined) {
+        nextPreview[v.key] = v.defaultValue;
+      }
+    }
+    setParametricPreviewValues(nextPreview);
   };
 
   const handleSave = async () => {
     if (!name.trim()) { Alert.alert('Validación', 'El nombre de la variante es obligatorio.'); return; }
     if (!group.trim()) { Alert.alert('Validación', 'El identificador de grupo es obligatorio.'); return; }
-    if (!pickedFile && !fileURL.trim()) { Alert.alert('Validación', 'Debés seleccionar el archivo 3D (GLB).'); return; }
+    if (geometryType === 'glb' && !pickedFile && !fileURL.trim()) {
+      Alert.alert('Validación', 'Debés seleccionar el archivo 3D (GLB).');
+      return;
+    }
+    if (geometryType === 'parametric') {
+      const validation = validateParametricDefinition(parametricDef);
+      if (!validation.valid) {
+        const firstErr =
+          validation.generalErrors[0] ??
+          Object.values(validation.variableErrors)[0] ??
+          Object.values(validation.boardErrors)[0]?.[0] ??
+          'La definición paramétrica tiene errores.';
+        Alert.alert('Modelo paramétrico inválido', firstErr);
+        return;
+      }
+    }
     const parts = readMaterialPartDrafts(addedParts);
     if (parts.error && addedParts.length > 0) { Alert.alert('Despiece', parts.error); return; }
     const entries = readBudgetEntryDrafts(addedEntries);
@@ -133,9 +331,35 @@ export default function ObjectVariantEditor({
 
     setSaving(true);
     try {
-      const finalUrl = pickedFile
-        ? await uploadFileToFirebase(pickedFile.uri, 'models', pickedFile.name)
-        : fileURL.trim();
+      let finalUrl: string;
+      if (geometryType === 'parametric') {
+        const serializedNow = JSON.stringify(parametricDef);
+        const canReuseExistingUrl =
+          !!fileURL.trim() &&
+          resolveGeometryType(variant?.variantProperties, fileURL.trim()) === 'parametric' &&
+          loadedParametricSnapshotRef.current === serializedNow;
+        if (canReuseExistingUrl) {
+          finalUrl = fileURL.trim();
+        } else {
+          const slug = name
+            .trim()
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]+/g, '_')
+            .replace(/^_+|_+$/g, '') || 'parametric_variant';
+          finalUrl = await uploadBytesToFirebase(
+            serializeParametricDefinitionBytes(parametricDef),
+            'application/json',
+            'models',
+            `${slug}.json`
+          );
+          loadedParametricSnapshotRef.current = serializedNow;
+        }
+      } else {
+        finalUrl = pickedFile
+          ? await uploadFileToFirebase(pickedFile.uri, 'models', pickedFile.name)
+          : fileURL.trim();
+      }
+
       const effectiveHandleType = handleType.trim()
         ? normalizeHandleKey(handleType)
         : isHandleVariantGroup(group)
@@ -147,6 +371,7 @@ export default function ObjectVariantEditor({
         allowNone,
         handleType: effectiveHandleType,
         handlePosition: normalizedPos,
+        geometryType,
         raw: parsed?.raw,
       });
       const payload = {
@@ -159,6 +384,26 @@ export default function ObjectVariantEditor({
       };
       if (variant) await updateObjectVariant(variant.id, payload);
       else await createObjectVariant(objectId, version, { ...payload, creatorId: backendUserId || '' });
+
+      if (geometryType === 'parametric' && materialTypes && materialTypes.length > 0) {
+        const existingSlotNums = new Set(slots.map((s) => s.slot));
+        const defaultMatType =
+          materialTypes.find((t) => t.name.toLowerCase().trim() === 'default') ?? materialTypes[0];
+        const variantSlots = evaluateParametricModel(parametricDef).slots;
+        for (const vs of variantSlots) {
+          if (!existingSlotNums.has(vs.slot)) {
+            await createObjectMaterialType({
+              objectModelId: objectId,
+              version,
+              slot: vs.slot,
+              materialTypeId: defaultMatType.id,
+              displayName: vs.displayName,
+            }).catch(() => {});
+          }
+        }
+      }
+
+      onParametricPreviewChange?.(null);
       onPreviewUriChange?.(null);
       onSaved();
     } catch (err) {
@@ -195,7 +440,7 @@ export default function ObjectVariantEditor({
 
   const slotName = (slot: number | null | undefined) => {
     if (slot == null) return 'Costo fijo';
-    return slots.find((s) => s.slot === slot)?.displayName ?? `Slot ${slot}`;
+    return effectiveSlots.find((s) => s.slot === slot)?.displayName ?? `Slot ${slot}`;
   };
 
   const renderGeneral = () => (
@@ -272,29 +517,92 @@ export default function ObjectVariantEditor({
     </>
   );
 
-  const renderModel = () => (
-    <View style={formStyles.field}>
-      <Text style={formStyles.label}>Archivo 3D (.glb) *</Text>
-      <View style={styles.fileRow}>
-        <View style={styles.fileInfo}>
-          <Text style={[styles.fileInfoText, (pickedFile || fileURL) && styles.fileInfoTextLoaded]} numberOfLines={1}>
-            {pickedFile ? `Seleccionado: ${pickedFile.name}` : fileURL ? '\u2713 Archivo cargado' : 'Sin archivo'}
-          </Text>
-          {pickedFile && (
-            <Pressable hitSlop={8} onPress={() => { setPickedFile(null); onPreviewUriChange?.(null); }}>
-              <Text style={styles.clearText}>{'\u2715'}</Text>
-            </Pressable>
-          )}
+  const renderModel = () => {
+    const defaultEvaluatedDims =
+      geometryType === 'parametric'
+        ? evaluateParametricModel(parametricDef).dimensionsMeters
+        : null;
+
+    return (
+      <>
+        <View style={formStyles.field}>
+          <Text style={formStyles.label}>Tipo de modelo</Text>
+          <View style={formStyles.chipRow}>
+            {renderChip(geometryType === 'glb', 'Archivo 3D (.glb)', () => setGeometryType('glb'))}
+            {renderChip(geometryType === 'parametric', 'Paramétrico (Placas)', () => setGeometryType('parametric'))}
+          </View>
         </View>
-        <Pressable style={styles.pickBtn} onPress={handlePickFile} disabled={saving}>
-          <Text style={styles.pickBtnText}>{pickedFile || fileURL ? 'Cambiar' : 'Elegir'}</Text>
-        </Pressable>
-      </View>
-    </View>
-  );
+
+        {geometryType === 'glb' ? (
+          <View style={formStyles.field}>
+            <Text style={formStyles.label}>Archivo 3D (.glb) *</Text>
+            <View style={styles.fileRow}>
+              <View style={styles.fileInfo}>
+                <Text style={[styles.fileInfoText, (pickedFile || fileURL) && styles.fileInfoTextLoaded]} numberOfLines={1}>
+                  {pickedFile
+                    ? `Seleccionado: ${pickedFile.name}`
+                    : fileURL && resolveGeometryType(variant?.variantProperties, fileURL) === 'glb'
+                      ? '\u2713 Archivo cargado'
+                      : 'Sin archivo'}
+                </Text>
+                {pickedFile && (
+                  <Pressable hitSlop={8} onPress={() => { setPickedFile(null); onPreviewUriChange?.(null); }}>
+                    <Text style={styles.clearText}>{'\u2715'}</Text>
+                  </Pressable>
+                )}
+              </View>
+              <Pressable style={styles.pickBtn} onPress={handlePickFile} disabled={saving}>
+                <Text style={styles.pickBtnText}>{pickedFile || fileURL ? 'Cambiar' : 'Elegir'}</Text>
+              </Pressable>
+            </View>
+          </View>
+        ) : parametricLoading ? (
+          <Text style={formStyles.hint}>Cargando definición paramétrica…</Text>
+        ) : (
+          <>
+            {parametricLoadError && (
+              <Text style={styles.parametricErrorText}>{parametricLoadError}</Text>
+            )}
+            {!!baseParametricDefinition && (
+              <Pressable
+                style={styles.copyBaseBtn}
+                onPress={handleCopyBaseVariablesAndSlots}
+                disabled={saving}
+              >
+                <Text style={styles.copyBaseBtnText}>
+                  Copiar variables y slots del módulo base
+                </Text>
+              </Pressable>
+            )}
+            <ParametricModelEditor
+              definition={parametricDef}
+              previewValues={parametricPreviewValues}
+              onChange={setParametricDef}
+              onPreviewValuesChange={setParametricPreviewValues}
+              onHighlightSlot={onHighlightSlot}
+              disabled={saving}
+            />
+            {defaultEvaluatedDims && (
+              <View style={formStyles.field}>
+                <Text style={formStyles.label}>Dimensiones por defecto (m)</Text>
+                <Text style={formStyles.hint}>
+                  {defaultEvaluatedDims[0].toFixed(3)} × {defaultEvaluatedDims[1].toFixed(3)} × {defaultEvaluatedDims[2].toFixed(3)} m
+                </Text>
+              </View>
+            )}
+          </>
+        )}
+      </>
+    );
+  };
 
   const renderParts = () => (
     <>
+      {geometryType === 'parametric' && (
+        <Text style={[formStyles.hint, styles.sectionHint]}>
+          En variantes paramétricas, las placas marcadas para despiece se calculan dinámicamente según las medidas de cada instancia. Acá podés desactivar partes del módulo base o sumar herrajes adicionales.
+        </Text>
+      )}
       <Text style={formStyles.label}>Despiece del módulo base</Text>
       <Text style={[formStyles.hint, styles.sectionHint]}>Desactivá las partes que esta variante no utiliza.</Text>
       <View style={styles.baseList}>
@@ -313,7 +621,7 @@ export default function ObjectVariantEditor({
         )}
       </View>
       <Text style={[formStyles.label, styles.addedTitle]}>Partes agregadas por la variante</Text>
-      <MaterialPartsEditor drafts={addedParts} onChange={setAddedParts} slots={slots} disabled={saving} />
+      <MaterialPartsEditor drafts={addedParts} onChange={setAddedParts} slots={effectiveSlots} disabled={saving} />
     </>
   );
 
@@ -337,7 +645,7 @@ export default function ObjectVariantEditor({
         )}
       </View>
       <Text style={[formStyles.label, styles.addedTitle]}>Conceptos agregados por la variante</Text>
-      <BudgetEntriesEditor drafts={addedEntries} onChange={setAddedEntries} slots={slots} disabled={saving} />
+      <BudgetEntriesEditor drafts={addedEntries} onChange={setAddedEntries} slots={effectiveSlots} disabled={saving} />
     </>
   );
 
@@ -473,5 +781,25 @@ const styles = StyleSheet.create({
     color: COLORS.white,
     fontSize: 13,
     fontWeight: '700',
+  },
+  copyBaseBtn: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: RADII.sm,
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+    marginBottom: 10,
+  },
+  copyBaseBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  parametricErrorText: {
+    fontSize: 12,
+    color: COLORS.dangerStrong,
+    marginBottom: 8,
   },
 });

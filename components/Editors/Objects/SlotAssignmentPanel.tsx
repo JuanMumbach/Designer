@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -12,6 +12,7 @@ import {
   fetchMaterialVersion,
   MaterialMeta,
   MaterialType,
+  ObjectMaterialType,
 } from '../../../services/api';
 import { extractGlbParts, readGlbBytes } from '../../../services/glbParts';
 import {
@@ -19,6 +20,12 @@ import {
   designMaterialsConfig,
   normalizeTypeName,
 } from '../../../services/designMaterialDefaults';
+import {
+  evaluateParametricModel,
+  ParametricModelDefinition,
+  resolveGeometryType,
+} from '../../../services/parametricModel';
+import { loadParametricModelFromUri } from '../../../services/parametricLoader';
 import { AppliedMaterial } from '@/components/DesignScreen/3dView/DesignObjects';
 
 export interface SlotDraft {
@@ -32,6 +39,8 @@ interface SlotAssignmentPanelProps {
   fileUrl: string;
   materialTypes: MaterialType[];
   materials?: MaterialMeta[];
+  parametricDefinition?: ParametricModelDefinition;
+  existingSlotTypes?: ObjectMaterialType[];
   onSave: (slots: SlotDraft[]) => Promise<void>;
   onComplete: () => void;
   onHighlightSlot?: (slot: number | null) => void;
@@ -50,6 +59,8 @@ export default function SlotAssignmentPanel({
   fileUrl,
   materialTypes,
   materials,
+  parametricDefinition,
+  existingSlotTypes,
   onSave,
   onComplete,
   onHighlightSlot,
@@ -87,29 +98,47 @@ export default function SlotAssignmentPanel({
     let isMounted = true;
     const load = async () => {
       try {
-        const bytes = await readGlbBytes(fileUrl);
-        const extracted = extractGlbParts(bytes);
         const drafts: SlotDraft[] = [];
-        const seen = new Set<number>();
-        for (const part of extracted) {
-          if (part.materialIndex < 0 || seen.has(part.materialIndex)) continue;
-          seen.add(part.materialIndex);
-          drafts.push({
-            materialIndex: part.materialIndex,
-            materialName: part.materialName,
-            displayName: part.displayName,
-            materialTypeId: '',
-          });
+        const isParametric =
+          !!parametricDefinition || resolveGeometryType(undefined, fileUrl) === 'parametric';
+
+        if (isParametric) {
+          const def = parametricDefinition ?? (await loadParametricModelFromUri(fileUrl));
+          const evaluated = evaluateParametricModel(def);
+          for (const slot of evaluated.slots) {
+            drafts.push({
+              materialIndex: slot.slot,
+              materialName: slot.displayName,
+              displayName: slot.displayName,
+              materialTypeId: '',
+            });
+          }
+        } else {
+          const bytes = await readGlbBytes(fileUrl);
+          const extracted = extractGlbParts(bytes);
+          const seen = new Set<number>();
+          for (const part of extracted) {
+            if (part.materialIndex < 0 || seen.has(part.materialIndex)) continue;
+            seen.add(part.materialIndex);
+            drafts.push({
+              materialIndex: part.materialIndex,
+              materialName: part.materialName,
+              displayName: part.displayName,
+              materialTypeId: '',
+            });
+          }
         }
+
         if (isMounted) {
           const defaultType = materialTypesRef.current.find(
             (t) => t.name.toLowerCase().trim() === 'default'
           );
-          if (defaultType) {
-            for (const draft of drafts) {
-              if (draft.displayName.toLowerCase().trim() === 'default') {
-                draft.materialTypeId = defaultType.id;
-              }
+          for (const draft of drafts) {
+            const existing = existingSlotTypes?.find((t) => t.slot === draft.materialIndex);
+            if (existing?.materialTypeId) {
+              draft.materialTypeId = existing.materialTypeId;
+            } else if (defaultType && draft.displayName.toLowerCase().trim() === 'default') {
+              draft.materialTypeId = defaultType.id;
             }
           }
           setSlots(drafts);
@@ -119,7 +148,7 @@ export default function SlotAssignmentPanel({
         if (isMounted) {
           Alert.alert(
             'Error',
-            (err as Error).message || 'Failed to read the .glb file.'
+            (err as Error).message || 'Failed to read the model file.'
           );
           onCompleteRef.current();
         }
@@ -132,7 +161,7 @@ export default function SlotAssignmentPanel({
       isMounted = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [fileUrl]);
+  }, [fileUrl, parametricDefinition]);
 
   const ensureMaterialData = async (
     materialId: string
@@ -233,7 +262,7 @@ export default function SlotAssignmentPanel({
     }
   };
 
-  const allAssigned = slots.length > 0 && slots.every((s) => s.materialTypeId);
+  const allAssigned = slots.length === 0 || slots.every((s) => s.materialTypeId);
 
   return (
     <FormPanel

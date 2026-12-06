@@ -9,6 +9,7 @@ import {
   ThumbnailCaptureHost,
 } from '../../../services/thumbnailCapture';
 import {
+  buildParametricSlotIndexMaps,
   buildSlotIndexMaps,
   collectSlots,
   resolveMeshSlot,
@@ -17,22 +18,42 @@ import {
 import { extractGlbParts, readGlbBytes } from '../../../services/glbParts';
 import { AppliedMaterial } from '@/components/DesignScreen/3dView/DesignObjects';
 import { hashString, useDownload3dModel } from '@/components/DesignScreen/3dView/remote3dModel';
-import { ObjectVariant, resolveActiveVariants, resolveVariantMeshes } from '../../../services/variants';
+import {
+  getActiveReplaceVariant,
+  isVariantParametric,
+  ObjectVariant,
+  resolveActiveVariants,
+  resolveVariantMeshes,
+} from '../../../services/variants';
+import {
+  evaluateParametricModel,
+  ParametricModelDefinition,
+  resolveGeometryType,
+} from '../../../services/parametricModel';
+import { loadParametricModelFromUri } from '../../../services/parametricLoader';
+import {
+  buildParametricSceneGroup,
+  computeMeterUvTextureRepeat,
+} from '../../../services/parametricGeometry';
 
 function PreviewAdditiveMesh({
   variant,
   slotTextures,
   dimensions,
+  parametricValues,
 }: {
   variant: ObjectVariant;
   slotTextures?: Record<number, AppliedMaterial>;
   dimensions?: [number, number, number];
+  parametricValues?: Record<string, number>;
 }) {
+  const isParametric = isVariantParametric(variant);
   const { localUri, isLoading, error } = useDownload3dModel(
     variant.fileURL,
     `preview:${variant.id}:${hashString(variant.fileURL)}`
   );
   const [processedUri, setProcessedUri] = useState<string | null>(null);
+  const [parametricDef, setParametricDef] = useState<ParametricModelDefinition | null>(null);
   const objectUrlRef = useRef<string | null>(null);
   const groupRef = useRef<THREE.Group | null>(null);
   const meshOriginalsRef = useRef<WeakMap<THREE.Mesh, THREE.Material>>(new WeakMap());
@@ -74,7 +95,61 @@ function PreviewAdditiveMesh({
   }, [localUri]);
 
   useEffect(() => {
-    if (!processedUri) return;
+    if (!isParametric || !processedUri) {
+      setParametricDef(null);
+      return;
+    }
+    let cancelled = false;
+    setMapsReady(false);
+    loadParametricModelFromUri(processedUri)
+      .then((def) => {
+        if (!cancelled) setParametricDef(def);
+      })
+      .catch((err) => {
+        console.warn('Failed to load parametric additive preview:', err);
+        if (!cancelled) setParametricDef(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isParametric, processedUri]);
+
+  const evaluatedParametric = useMemo(
+    () => (isParametric && parametricDef ? evaluateParametricModel(parametricDef, parametricValues) : null),
+    [isParametric, parametricDef, parametricValues]
+  );
+
+  const parametricBuilt = useMemo(
+    () => (evaluatedParametric ? buildParametricSceneGroup(evaluatedParametric) : null),
+    [evaluatedParametric]
+  );
+
+  useEffect(() => {
+    if (!isParametric) return;
+    if (!parametricBuilt || !evaluatedParametric) {
+      groupRef.current = null;
+      setMaps(null);
+      setMapsReady(false);
+      return;
+    }
+    const group = parametricBuilt.group;
+    groupRef.current = group;
+    meshOriginalsRef.current = new WeakMap();
+    group.traverse((child) => {
+      if (child instanceof THREE.Mesh && child.material && !Array.isArray(child.material)) {
+        meshOriginalsRef.current.set(child, child.material.clone());
+      }
+    });
+    setMaps(buildParametricSlotIndexMaps(evaluatedParametric.slots));
+    setMapsReady(true);
+    setGroupVersion((v) => v + 1);
+    return () => {
+      parametricBuilt.disposeGeometries();
+    };
+  }, [isParametric, parametricBuilt, evaluatedParametric]);
+
+  useEffect(() => {
+    if (isParametric || !processedUri) return;
     let cancelled = false;
     setMapsReady(false);
     (async () => {
@@ -92,7 +167,7 @@ function PreviewAdditiveMesh({
     return () => {
       cancelled = true;
     };
-  }, [processedUri]);
+  }, [isParametric, processedUri]);
 
   const handleGltfReady = useCallback((group: THREE.Group | null) => {
     groupRef.current = group;
@@ -148,7 +223,15 @@ function PreviewAdditiveMesh({
           if (currentVersion !== applyVersionRef.current) return;
           texture.wrapS = THREE.RepeatWrapping;
           texture.wrapT = THREE.RepeatWrapping;
-          if (
+          if (isParametric) {
+            texture.colorSpace = THREE.SRGBColorSpace;
+            const [repeatU, repeatV] = computeMeterUvTextureRepeat(
+              override,
+              texture.image?.width,
+              texture.image?.height
+            );
+            texture.repeat.set(repeatU, repeatV);
+          } else if (
             override.scaleU > 0 &&
             override.scaleV > 0 &&
             texture.image?.width &&
@@ -171,9 +254,12 @@ function PreviewAdditiveMesh({
         }
       );
     });
-  }, [groupVersion, maps, mapsReady, slotTextures, dimensions]);
+  }, [isParametric, groupVersion, maps, mapsReady, slotTextures, dimensions]);
 
   if (isLoading || error || !processedUri) return null;
+  if (isParametric) {
+    return parametricBuilt ? <primitive object={parametricBuilt.group} dispose={null} /> : null;
+  }
   return (
     <Suspense fallback={null}>
       <Gltf src={processedUri} scale={0.01} ref={handleGltfReady} />
@@ -338,6 +424,7 @@ export default function ObjectPreview({
   variants,
   defaultVariants,
   selectedVariants,
+  parametricPreview,
 }: {
   uri: string | null;
   highlightSlot?: number | null;
@@ -348,6 +435,10 @@ export default function ObjectPreview({
   variants?: ObjectVariant[];
   defaultVariants?: Record<string, string | null>;
   selectedVariants?: Record<string, string | null>;
+  parametricPreview?: {
+    definition: ParametricModelDefinition;
+    values?: Record<string, number>;
+  } | null;
 }) {
   const activeVariants = useMemo(() => {
     if (!variants || variants.length === 0) return [];
@@ -361,6 +452,17 @@ export default function ObjectPreview({
     [baseUri, activeVariants]
   );
   const uri = baseUri || primaryModelUrl ? primaryModelUrl : null;
+  const activeReplaceVariant = useMemo(
+    () => getActiveReplaceVariant(activeVariants),
+    [activeVariants]
+  );
+  const isParametricFromProp = !!parametricPreview && !activeReplaceVariant;
+  const isParametricFromUri =
+    !isParametricFromProp &&
+    !!uri &&
+    resolveGeometryType(activeReplaceVariant?.variantProperties, uri) === 'parametric';
+  const isParametric = isParametricFromProp || isParametricFromUri;
+  const [loadedParametricDef, setLoadedParametricDef] = useState<ParametricModelDefinition | null>(null);
   const [processedUri, setProcessedUri] = useState<string | null>(null);
   const objectUrlRef = useRef<string | null>(null);
   const gltfGroupRef = useRef<THREE.Group | null>(null);
@@ -370,6 +472,7 @@ export default function ObjectPreview({
   const [maps, setMaps] = useState<SlotIndexMaps | null>(null);
   const [texturesReady, setTexturesReady] = useState(false);
   const [modelCenter, setModelCenter] = useState<[number, number, number]>([0, 0.25, 0]);
+  const [parametricSceneVersion, setParametricSceneVersion] = useState(0);
 
   const meshOriginalMaterialsRef = useRef<WeakMap<THREE.Mesh, THREE.Material>>(new WeakMap());
   const originalMaterialsRef = useRef<Map<number, THREE.Material>>(new Map());
@@ -416,16 +519,91 @@ export default function ObjectPreview({
   }, [uri]);
 
   useEffect(() => {
+    if (!isParametricFromUri || !processedUri) {
+      setLoadedParametricDef(null);
+      return;
+    }
+    let cancelled = false;
+    loadParametricModelFromUri(processedUri)
+      .then((def) => {
+        if (!cancelled) setLoadedParametricDef(def);
+      })
+      .catch((err) => {
+        console.warn('Failed to load parametric model preview:', err);
+        if (!cancelled) setLoadedParametricDef(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isParametricFromUri, processedUri]);
+
+  const activeParametricDef = parametricPreview?.definition ?? loadedParametricDef;
+  const evaluatedParametric = useMemo(
+    () => (activeParametricDef ? evaluateParametricModel(activeParametricDef, parametricPreview?.values) : null),
+    [activeParametricDef, parametricPreview?.values]
+  );
+
+  const parametricBuilt = useMemo(
+    () => (evaluatedParametric ? buildParametricSceneGroup(evaluatedParametric) : null),
+    [evaluatedParametric]
+  );
+
+  useEffect(() => {
+    if (!isParametric) return;
+    if (!parametricBuilt || !evaluatedParametric) {
+      gltfGroupRef.current = null;
+      setGltfLoaded(false);
+      setMapsReady(false);
+      setMaps(null);
+      setTexturesReady(false);
+      return;
+    }
+
+    const group = parametricBuilt.group;
+    gltfGroupRef.current = group;
+    meshOriginalMaterialsRef.current = new WeakMap();
+    const preserved = new Map<number, THREE.Material>();
+
+    group.traverse((child) => {
+      if (child instanceof THREE.Mesh && child.material && !Array.isArray(child.material)) {
+        const origMat = child.material.clone();
+        meshOriginalMaterialsRef.current.set(child, origMat);
+        const slot = typeof child.userData?.materialSlot === 'number' ? child.userData.materialSlot : 0;
+        if (!preserved.has(slot)) {
+          preserved.set(slot, origMat.clone());
+        }
+      }
+    });
+
+    originalMaterialsRef.current = preserved;
+    modelDimensionsRef.current = evaluatedParametric.dimensionsMeters;
+    setModelCenter([
+      evaluatedParametric.dimensionsMeters[0] / 2,
+      evaluatedParametric.dimensionsMeters[1] / 2,
+      evaluatedParametric.dimensionsMeters[2] / 2,
+    ]);
+    setMaps(buildParametricSlotIndexMaps(evaluatedParametric.slots));
+    setMapsReady(true);
+    setGltfLoaded(true);
+    setParametricSceneVersion((v) => v + 1);
+
+    return () => {
+      parametricBuilt.disposeGeometries();
+    };
+  }, [isParametric, parametricBuilt, evaluatedParametric]);
+
+  useEffect(() => {
+    if (isParametric) return;
     setGltfLoaded(false);
     setMapsReady(false);
     setTexturesReady(false);
     gltfGroupRef.current = null;
     setMaps(null);
     originalMaterialsRef.current.clear();
-  }, [uri]);
+  }, [uri, isParametric]);
 
   useEffect(() => {
-    if (!processedUri) return;
+    if (isParametric || !processedUri) return;
     let cancelled = false;
     (async () => {
       try {
@@ -443,7 +621,7 @@ export default function ObjectPreview({
     return () => {
       cancelled = true;
     };
-  }, [processedUri]);
+  }, [processedUri, isParametric]);
 
   const handleGltfReady = useCallback((group: THREE.Group | null) => {
     gltfGroupRef.current = group;
@@ -472,6 +650,7 @@ export default function ObjectPreview({
   }, []);
 
   useEffect(() => {
+    if (isParametric) return;
     const group = gltfGroupRef.current;
     if (!group || !maps || !gltfLoaded || !mapsReady) return;
 
@@ -487,7 +666,7 @@ export default function ObjectPreview({
       }
     });
     originalMaterialsRef.current = preservedMaterials;
-  }, [gltfLoaded, mapsReady, maps, processedUri]);
+  }, [isParametric, gltfLoaded, mapsReady, maps, processedUri]);
 
   useEffect(() => {
     const group = gltfGroupRef.current;
@@ -557,17 +736,27 @@ export default function ObjectPreview({
             const newMat = baseMat.clone();
             texture.wrapS = THREE.RepeatWrapping;
             texture.wrapT = THREE.RepeatWrapping;
-            const dim = dimensions ?? modelDimensionsRef.current;
-            if (
-              override.scaleU > 0 &&
-              override.scaleV > 0 &&
-              texture.image?.width &&
-              texture.image?.height
-            ) {
-              texture.repeat.set(
-                (override.scaleU * dim[0]) / texture.image.width,
-                (override.scaleV * dim[1]) / texture.image.height
+            if (isParametric) {
+              texture.colorSpace = THREE.SRGBColorSpace;
+              const [repeatU, repeatV] = computeMeterUvTextureRepeat(
+                override,
+                texture.image?.width,
+                texture.image?.height
               );
+              texture.repeat.set(repeatU, repeatV);
+            } else {
+              const dim = dimensions ?? modelDimensionsRef.current;
+              if (
+                override.scaleU > 0 &&
+                override.scaleV > 0 &&
+                texture.image?.width &&
+                texture.image?.height
+              ) {
+                texture.repeat.set(
+                  (override.scaleU * dim[0]) / texture.image.width,
+                  (override.scaleV * dim[1]) / texture.image.height
+                );
+              }
             }
             newMat.map = texture;
             newMat.needsUpdate = true;
@@ -591,7 +780,7 @@ export default function ObjectPreview({
     });
 
     if (pendingCount === 0) setTexturesReady(true);
-  }, [gltfLoaded, mapsReady, maps, processedUri, slotTextures, dimensions]);
+  }, [isParametric, parametricSceneVersion, gltfLoaded, mapsReady, maps, processedUri, slotTextures, dimensions]);
 
   const captureReady = gltfLoaded && mapsReady && texturesReady;
   const canCapture = useCallback(() => captureReady, [captureReady]);
@@ -626,6 +815,7 @@ export default function ObjectPreview({
   }, []);
 
   const highlightMaps = (maps && gltfLoaded) ? maps : null;
+  const hasModelSource = isParametric ? !!parametricBuilt : !!processedUri;
 
   return (
     <View style={styles.container}>
@@ -638,36 +828,43 @@ export default function ObjectPreview({
           preserveDrawingBuffer: Platform.OS === 'web',
         }}
       >
-        <PreviewEnvironment>
+        <PreviewEnvironment positiveZAxis={isParametric}>
           <group ref={captureGroupRef}>
-            {processedUri && (
-              <Suspense
-                fallback={
-                  <group>
-                    <Box args={[0.5, 0.5, 0.5]}>
-                      <meshStandardMaterial color="#ffffff" />
-                    </Box>
-                    <LoadingSpinner3D position={[0, 0, 0]} />
-                  </group>
-                }
-              >
-                <Gltf
-                  src={processedUri}
-                  scale={0.01}
-                  ref={handleGltfReady}
-                />
-              </Suspense>
+            {isParametric ? (
+              parametricBuilt && (
+                <primitive object={parametricBuilt.group} dispose={null} />
+              )
+            ) : (
+              processedUri && (
+                <Suspense
+                  fallback={
+                    <group>
+                      <Box args={[0.5, 0.5, 0.5]}>
+                        <meshStandardMaterial color="#ffffff" />
+                      </Box>
+                      <LoadingSpinner3D position={[0, 0, 0]} />
+                    </group>
+                  }
+                >
+                  <Gltf
+                    src={processedUri}
+                    scale={0.01}
+                    ref={handleGltfReady}
+                  />
+                </Suspense>
+              )
             )}
-            {processedUri && additiveMeshes.map((variant) => (
+            {hasModelSource && additiveMeshes.map((variant) => (
               <PreviewAdditiveMesh
                 key={`${variant.id}:${variant.fileURL}`}
                 variant={variant}
                 slotTextures={slotTextures}
                 dimensions={dimensions ?? modelDimensionsRef.current}
+                parametricValues={parametricPreview?.values}
               />
             ))}
           </group>
-          {processedUri && !captureReady && (
+          {hasModelSource && !captureReady && (
             <LoadingSpinner3D position={modelCenter} />
           )}
           <SlotFlash
