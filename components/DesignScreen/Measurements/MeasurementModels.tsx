@@ -7,8 +7,17 @@ import * as THREE from 'three';
 import type { ModuleElevation } from '../../../services/measurements';
 import { WallView } from '../../../services/measurements';
 import { hashString, useDownload3dModel } from '../3dView/remote3dModel';
-import { ObjectVariant, resolveActiveVariants, resolveVariantMeshes } from '../../../services/variants';
-import { createElevationModel } from './elevationModel';
+import {
+  getActiveReplaceVariant,
+  isVariantParametric,
+  ObjectVariant,
+  resolveActiveVariants,
+  resolveVariantMeshes,
+} from '../../../services/variants';
+import { evaluateParametricModel, ParametricModelDefinition, resolveGeometryType } from '../../../services/parametricModel';
+import { loadParametricModelFromUri } from '../../../services/parametricLoader';
+import { buildParametricSceneGroup } from '../../../services/parametricGeometry';
+import { createElevationModel, createParametricElevationModel } from './elevationModel';
 import { createElevationCamera } from './elevationCamera';
 
 export interface ElevationCaptureResult {
@@ -34,19 +43,145 @@ class ModelBoundary extends React.Component<ModelBoundaryProps, { failed: boolea
   render() { return this.state.failed ? null : this.props.children; }
 }
 
-function LoadedModel({ uri, additiveUris, module, wall, onReady }: {
-  uri: string; additiveUris: string[]; module: ModuleElevation; wall: WallView; onReady: () => void;
+function LoadedModel({ uri, additiveUris, parametricAdditiveUris, module, wall, onReady }: {
+  uri: string; additiveUris: string[]; parametricAdditiveUris: string[]; module: ModuleElevation; wall: WallView; onReady: () => void;
 }) {
   const gltfs = useGLTF([uri, ...additiveUris]);
-  const model = useMemo(
-    () => createElevationModel(gltfs[0].scene, module.object, wall, gltfs.slice(1).map(g => g.scene)),
-    [gltfs, module.object, wall]
-  );
+  const [parametricDefs, setParametricDefs] = React.useState<ParametricModelDefinition[]>([]);
+
+  useEffect(() => {
+    if (parametricAdditiveUris.length === 0) {
+      setParametricDefs([]);
+      return;
+    }
+    let active = true;
+    Promise.all(
+      parametricAdditiveUris.map((u) => loadParametricModelFromUri(u).catch(() => null))
+    ).then((defs) => {
+      if (active) setParametricDefs(defs.filter((d): d is ParametricModelDefinition => !!d));
+    });
+    return () => { active = false; };
+  }, [parametricAdditiveUris]);
+
+  const model = useMemo(() => {
+    const builtExtras = parametricDefs.map((def) =>
+      buildParametricSceneGroup(evaluateParametricModel(def, module.object.parametricValues))
+    );
+    const elevation = createElevationModel(
+      gltfs[0].scene,
+      module.object,
+      wall,
+      gltfs.slice(1).map((g) => g.scene),
+      builtExtras.map((b) => b.group)
+    );
+    return {
+      scene: elevation.scene,
+      dispose: () => {
+        elevation.dispose();
+        builtExtras.forEach((b) => b.disposeGeometries());
+      },
+    };
+  }, [gltfs, module.object, wall, parametricDefs]);
+
   useEffect(() => {
     onReady();
     return model.dispose;
   }, [model, onReady]);
   return <primitive object={model.scene} dispose={null} />;
+}
+
+function LoadedParametricExtras({ additiveUris, onExtrasReady }: {
+  additiveUris: string[];
+  onExtrasReady: (scenes: THREE.Group[]) => void;
+}) {
+  const gltfs = useGLTF(additiveUris);
+  useEffect(() => {
+    onExtrasReady(gltfs.map((g) => g.scene));
+  }, [gltfs, onExtrasReady]);
+  return null;
+}
+
+function LoadedParametricModel({ uri, additiveUris, parametricAdditiveUris, module, wall, onReady, onError }: {
+  uri: string;
+  additiveUris: string[];
+  parametricAdditiveUris: string[];
+  module: ModuleElevation;
+  wall: WallView;
+  onReady: () => void;
+  onError: () => void;
+}) {
+  const [definition, setDefinition] = React.useState<ParametricModelDefinition | null>(null);
+  const [parametricDefs, setParametricDefs] = React.useState<ParametricModelDefinition[]>([]);
+  const [extras, setExtras] = React.useState<THREE.Group[]>([]);
+
+  useEffect(() => {
+    let active = true;
+    loadParametricModelFromUri(uri)
+      .then((def) => {
+        if (active) setDefinition(def);
+      })
+      .catch(() => {
+        if (active) onError();
+      });
+    return () => {
+      active = false;
+    };
+  }, [uri, onError]);
+
+  useEffect(() => {
+    if (parametricAdditiveUris.length === 0) {
+      setParametricDefs([]);
+      return;
+    }
+    let active = true;
+    Promise.all(
+      parametricAdditiveUris.map((u) => loadParametricModelFromUri(u).catch(() => null))
+    ).then((defs) => {
+      if (active) setParametricDefs(defs.filter((d): d is ParametricModelDefinition => !!d));
+    });
+    return () => { active = false; };
+  }, [parametricAdditiveUris]);
+
+  const built = useMemo(() => {
+    if (!definition) return null;
+    const evaluated = evaluateParametricModel(definition, module.object.parametricValues);
+    const sceneGroup = buildParametricSceneGroup(evaluated);
+    const builtExtras = parametricDefs.map((def) =>
+      buildParametricSceneGroup(evaluateParametricModel(def, module.object.parametricValues))
+    );
+    const elevation = createParametricElevationModel(
+      sceneGroup.group,
+      module.object,
+      wall,
+      extras,
+      builtExtras.map((b) => b.group)
+    );
+    return {
+      scene: elevation.scene,
+      dispose: () => {
+        elevation.dispose();
+        sceneGroup.disposeGeometries();
+        builtExtras.forEach((b) => b.disposeGeometries());
+      },
+    };
+  }, [definition, parametricDefs, module.object, wall, extras]);
+
+  useEffect(() => {
+    if (!built) return;
+    onReady();
+    return built.dispose;
+  }, [built, onReady]);
+
+  return (
+    <>
+      {additiveUris.length > 0 && (
+        <Suspense fallback={null}>
+          <LoadedParametricExtras additiveUris={additiveUris} onExtrasReady={setExtras} />
+        </Suspense>
+      )}
+      {built && <primitive object={built.scene} dispose={null} />}
+    </>
+  );
 }
 
 function AdditiveDownload({ variant, onResolved }: {
@@ -74,17 +209,41 @@ function ElevationModel({ module, wall, scale, originX, originY, drawingHeight, 
     () => resolveVariantMeshes(object.modelUrl, activeVariants),
     [object.modelUrl, activeVariants]
   );
+  const replaceVariant = useMemo(
+    () => getActiveReplaceVariant(activeVariants),
+    [activeVariants]
+  );
+  const isParametric = useMemo(
+    () =>
+      resolveGeometryType(
+        replaceVariant ? replaceVariant.variantProperties : object.objectProperties,
+        primaryModelUrl
+      ) === 'parametric',
+    [replaceVariant, primaryModelUrl, object.objectProperties]
+  );
   const { localUri, isLoading, error } = useDownload3dModel(primaryModelUrl, `${object.id}:${hashString(primaryModelUrl)}`);
   const [additiveUris, setAdditiveUris] = React.useState<Record<string, string | null>>({});
   const handleAdditiveResolved = React.useCallback((id: string, uri: string | null) => {
     setAdditiveUris(prev => (prev[id] === uri && id in prev ? prev : { ...prev, [id]: uri }));
   }, []);
   const additivesReady = additiveMeshes.every(v => v.id in additiveUris);
-  const resolvedAdditiveUris = useMemo(
-    () => additiveMeshes.map(v => additiveUris[v.id]).filter((u): u is string => !!u),
+  const resolvedGlbAdditiveUris = useMemo(
+    () =>
+      additiveMeshes
+        .filter((v) => !isVariantParametric(v))
+        .map((v) => additiveUris[v.id])
+        .filter((u): u is string => !!u),
     [additiveMeshes, additiveUris]
   );
-  const variantKey = [primaryModelUrl, ...additiveMeshes.map(v => v.fileURL)].join('|');
+  const resolvedParametricAdditiveUris = useMemo(
+    () =>
+      additiveMeshes
+        .filter((v) => isVariantParametric(v))
+        .map((v) => additiveUris[v.id])
+        .filter((u): u is string => !!u),
+    [additiveMeshes, additiveUris]
+  );
+  const variantKey = [primaryModelUrl, ...additiveMeshes.map(v => v.fileURL), JSON.stringify(object.parametricValues ?? {})].join('|');
   const statusKey = `${object.id}:${object.modelUrl}`;
   const onError = React.useCallback(() => onStatus(statusKey, 'unavailable'), [statusKey, onStatus]);
   const onReady = React.useCallback(() => onStatus(statusKey, 'ready'), [statusKey, onStatus]);
@@ -104,7 +263,28 @@ function ElevationModel({ module, wall, scale, originX, originY, drawingHeight, 
       depth * scale,
     ]} scale={scale}>
       <ModelBoundary key={variantKey} onError={onError}>
-        <Suspense fallback={null}><LoadedModel uri={localUri} additiveUris={resolvedAdditiveUris} module={module} wall={wall} onReady={onReady} /></Suspense>
+        {isParametric ? (
+          <LoadedParametricModel
+            uri={localUri}
+            additiveUris={resolvedGlbAdditiveUris}
+            parametricAdditiveUris={resolvedParametricAdditiveUris}
+            module={module}
+            wall={wall}
+            onReady={onReady}
+            onError={onError}
+          />
+        ) : (
+          <Suspense fallback={null}>
+            <LoadedModel
+              uri={localUri}
+              additiveUris={resolvedGlbAdditiveUris}
+              parametricAdditiveUris={resolvedParametricAdditiveUris}
+              module={module}
+              wall={wall}
+              onReady={onReady}
+            />
+          </Suspense>
+        )}
       </ModelBoundary>
     </group>
   </>;

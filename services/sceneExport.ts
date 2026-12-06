@@ -4,6 +4,7 @@ import { Room3dProps } from '@/components/DesignScreen/3dView/Room3d';
 import { resolveWallTileZones } from '@/components/DesignScreen/3dView/wallTiles';
 import { AppliedMaterial, DesignObject, GlobalMaterials, MaterialOverrides, resolveGlobalMaterials } from '@/components/DesignScreen/3dView/DesignObjects';
 import {
+  buildParametricSlotIndexMaps,
   buildSlotIndexMaps,
   resolveMeshSlot,
 } from '@/services/materialSlots';
@@ -12,7 +13,16 @@ import { assetStore } from '@/services/offline';
 import { fitScaleFromSize, measureModelSizeInParent } from '@/services/modelFit';
 import { normalizeTypeName, resolveMaterialValue } from '@/services/designMaterialDefaults';
 import { ObjectMaterialType } from '@/services/api';
-import { resolveActiveVariants, resolveVariantMeshes } from '@/services/variants';
+import {
+  getActiveReplaceVariant,
+  isVariantParametric,
+  ObjectVariant,
+  resolveActiveVariants,
+  resolveVariantMeshes,
+} from '@/services/variants';
+import { evaluateParametricModel, resolveGeometryType } from '@/services/parametricModel';
+import { loadParametricModelFromUri } from '@/services/parametricLoader';
+import { buildParametricSceneGroup, computeMeterUvTextureRepeat } from '@/services/parametricGeometry';
 import { exportSceneToCollada } from '@/services/colladaExporter';
 import { createZipArchive, sanitizeFilenamePart, uint8ArrayToBase64 } from '@/services/imageExport';
 import * as FileSystem from 'expo-file-system';
@@ -268,7 +278,8 @@ async function applyMaterialOverrides(
   globalMaterials: GlobalMaterials,
   slotTypes: ObjectMaterialType[] | null,
   typeToDesignSlot: Record<string, string>,
-  dimensions: [number, number, number]
+  dimensions: [number, number, number],
+  isParametric = false
 ) {
   if ((!materialOverrides || Object.keys(materialOverrides).length === 0) && Object.keys(globalMaterials).length === 0) return;
 
@@ -307,7 +318,15 @@ async function applyMaterialOverrides(
             texture.wrapS = THREE.RepeatWrapping;
             texture.wrapT = THREE.RepeatWrapping;
 
-            if (
+            if (isParametric) {
+              texture.colorSpace = THREE.SRGBColorSpace;
+              const [repeatU, repeatV] = computeMeterUvTextureRepeat(
+                override,
+                texture.image?.width,
+                texture.image?.height
+              );
+              texture.repeat.set(repeatU, repeatV);
+            } else if (
               override.scaleU > 0 &&
               override.scaleV > 0 &&
               texture.image?.width &&
@@ -357,11 +376,14 @@ async function addFurnitureToScene(
       defaultHandleType
     );
     const { primaryModelUrl, additiveMeshes } = resolveVariantMeshes(obj.modelUrl, activeVariants);
+    const replaceVariant = getActiveReplaceVariant(activeVariants);
 
     try {
-      const { group: modelGroup, bytes } = await loadGLBFromUrl(primaryModelUrl);
-
-      const maps = buildSlotIndexMaps(extractGlbParts(bytes));
+      const isParametric =
+        resolveGeometryType(
+          replaceVariant ? replaceVariant.variantProperties : obj.objectProperties,
+          primaryModelUrl
+        ) === 'parametric';
 
       const container = new THREE.Group();
       container.position.set(
@@ -371,40 +393,100 @@ async function addFurnitureToScene(
       );
       container.rotation.set(0, obj.rotation || 0, 0);
 
-      modelGroup.rotation.set(0, -Math.PI / 2, 0);
-      modelGroup.scale.set(0.01, 0.01, 0.01);
-      container.add(modelGroup);
-
-      let targetParent: THREE.Group = container;
-      const fitScale = fitScaleFromSize(measureModelSizeInParent(modelGroup), obj.dimensions);
-      if (fitScale) {
-        const fitGroup = new THREE.Group();
-        fitGroup.scale.set(fitScale[0], fitScale[1], fitScale[2]);
-        fitGroup.add(modelGroup);
-        container.add(fitGroup);
-        targetParent = fitGroup;
-      }
-
       const slotTypes = slotTypesByModel[`${obj.modelId}:${obj.version}`] ?? null;
 
-      for (const variant of additiveMeshes) {
+      const exportAdditiveVariant = async (
+        variant: ObjectVariant,
+        glbParent: THREE.Group,
+        parametricParent: THREE.Group,
+        fallbackDims: [number, number, number]
+      ) => {
         try {
-          const { group: variantGroup, bytes: variantBytes } = await loadGLBFromUrl(variant.fileURL);
-          variantGroup.rotation.set(0, -Math.PI / 2, 0);
-          variantGroup.scale.set(0.01, 0.01, 0.01);
-          targetParent.add(variantGroup);
-          try {
-            const variantMaps = buildSlotIndexMaps(extractGlbParts(variantBytes));
-            await applyMaterialOverrides(variantGroup, obj.materialOverrides, materialDataById, variantMaps, globalMaterials, slotTypes, typeToDesignSlot, obj.dimensions);
-          } catch (materialErr) {
-            console.warn(`Failed to apply materials to additive variant ${variant.name}:`, materialErr);
+          if (isVariantParametric(variant)) {
+            const localUri = await assetStore.resolveAssetUri(variant.fileURL);
+            const varDef = await loadParametricModelFromUri(localUri);
+            const varEval = evaluateParametricModel(varDef, obj.parametricValues);
+            const { group: varGroup } = buildParametricSceneGroup(varEval);
+            const varMaps = buildParametricSlotIndexMaps(varEval.slots);
+            parametricParent.add(varGroup);
+            try {
+              await applyMaterialOverrides(
+                varGroup,
+                obj.materialOverrides,
+                materialDataById,
+                varMaps,
+                globalMaterials,
+                slotTypes,
+                typeToDesignSlot,
+                varEval.dimensionsMeters,
+                true
+              );
+            } catch (materialErr) {
+              console.warn(`Failed to apply materials to parametric additive variant ${variant.name}:`, materialErr);
+            }
+          } else {
+            const { group: variantGroup, bytes: variantBytes } = await loadGLBFromUrl(variant.fileURL);
+            variantGroup.rotation.set(0, -Math.PI / 2, 0);
+            variantGroup.scale.set(0.01, 0.01, 0.01);
+            glbParent.add(variantGroup);
+            try {
+              const variantMaps = buildSlotIndexMaps(extractGlbParts(variantBytes));
+              await applyMaterialOverrides(
+                variantGroup,
+                obj.materialOverrides,
+                materialDataById,
+                variantMaps,
+                globalMaterials,
+                slotTypes,
+                typeToDesignSlot,
+                fallbackDims
+              );
+            } catch (materialErr) {
+              console.warn(`Failed to apply materials to additive variant ${variant.name}:`, materialErr);
+            }
           }
         } catch (variantErr) {
           console.warn(`Failed to export additive variant ${variant.name}:`, variantErr);
         }
-      }
+      };
 
-      await applyMaterialOverrides(modelGroup, obj.materialOverrides, materialDataById, maps, globalMaterials, slotTypes, typeToDesignSlot, obj.dimensions);
+      if (isParametric) {
+        const localUri = await assetStore.resolveAssetUri(primaryModelUrl);
+        const definition = await loadParametricModelFromUri(localUri);
+        const evaluated = evaluateParametricModel(definition, obj.parametricValues);
+        const { group: parametricGroup } = buildParametricSceneGroup(evaluated);
+        const maps = buildParametricSlotIndexMaps(evaluated.slots);
+        container.add(parametricGroup);
+
+        for (const variant of additiveMeshes) {
+          await exportAdditiveVariant(variant, container, container, evaluated.dimensionsMeters);
+        }
+
+        await applyMaterialOverrides(parametricGroup, obj.materialOverrides, materialDataById, maps, globalMaterials, slotTypes, typeToDesignSlot, evaluated.dimensionsMeters, true);
+      } else {
+        const { group: modelGroup, bytes } = await loadGLBFromUrl(primaryModelUrl);
+        const maps = buildSlotIndexMaps(extractGlbParts(bytes));
+
+        modelGroup.rotation.set(0, -Math.PI / 2, 0);
+        modelGroup.scale.set(0.01, 0.01, 0.01);
+        container.add(modelGroup);
+
+        let targetParent: THREE.Group = container;
+        const fitScale = fitScaleFromSize(measureModelSizeInParent(modelGroup), obj.dimensions);
+        if (fitScale) {
+          const fitGroup = new THREE.Group();
+          fitGroup.scale.set(fitScale[0], fitScale[1], fitScale[2]);
+          fitGroup.add(modelGroup);
+          container.add(fitGroup);
+          targetParent = fitGroup;
+        }
+
+        for (const variant of additiveMeshes) {
+          await exportAdditiveVariant(variant, targetParent, container, obj.dimensions);
+        }
+
+        await applyMaterialOverrides(modelGroup, obj.materialOverrides, materialDataById, maps, globalMaterials, slotTypes, typeToDesignSlot, obj.dimensions);
+      }
 
       container.name = obj.name;
       scene.add(container);

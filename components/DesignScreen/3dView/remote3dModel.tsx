@@ -7,20 +7,38 @@ import * as THREE from 'three';
 import { ObjectMaterialType } from '../../../services/api';
 import { normalizeTypeName, resolveMaterialValue } from '../../../services/designMaterialDefaults';
 import { extractGlbParts, readGlbBytes, sanitizeNodeName } from '../../../services/glbParts';
+import { createEdgeOutlines, disposeEdgeOutlines, updateEdgeOutlines } from '../../../services/edgeOutlines';
 import { fitScaleFromSize, measureModelSizeInParent } from '../../../services/modelFit';
 import {
+    buildParametricSlotIndexMaps,
     buildSlotIndexMaps,
     collectSlots,
     MaterialSlotInfo,
     resolveMeshSlot,
     SlotIndexMaps,
 } from '../../../services/materialSlots';
+import {
+    evaluateParametricModel,
+    ParametricModelDefinition,
+    resolveGeometryType,
+} from '../../../services/parametricModel';
+import { loadParametricModelFromUri } from '../../../services/parametricLoader';
+import {
+    buildParametricSceneGroup,
+    computeMeterUvTextureRepeat,
+} from '../../../services/parametricGeometry';
 import { AppliedMaterial, DesignObject, GlobalMaterials, resolveGlobalMaterials } from './DesignObjects';
 import ObjectMeasurements3D from './ObjectMeasurements3D';
 import { Room3dProps } from './Room3d';
 import ViewportClampedScreenSizer from './ViewportClampedScreenSizer';
 import { computeDragMove, MoveContext } from './moveBehaviours';
-import { ObjectVariant, resolveActiveVariants, resolveVariantMeshes } from '../../../services/variants';
+import {
+    getActiveReplaceVariant,
+    isVariantParametric,
+    ObjectVariant,
+    resolveActiveVariants,
+    resolveVariantMeshes,
+} from '../../../services/variants';
 import {
     BUNDLED_3D_UI_ASSETS,
     BundledAssetSpec,
@@ -288,6 +306,7 @@ function AdditiveVariantMesh({
     hideObject,
     isSelected,
     dimensions,
+    parametricValues,
     materialOverrides,
     instanceOverrides,
     globalMaterials,
@@ -302,6 +321,7 @@ function AdditiveVariantMesh({
     hideObject?: boolean;
     isSelected?: boolean;
     dimensions: [number, number, number];
+    parametricValues?: Record<string, number>;
     materialOverrides?: Record<number, string>;
     instanceOverrides?: Record<number, AppliedMaterial>;
     globalMaterials?: Record<string, AppliedMaterial>;
@@ -310,7 +330,9 @@ function AdditiveVariantMesh({
     objectSlotTypes?: ObjectMaterialType[] | null;
     typeToDesignSlot?: Record<string, string>;
 }) {
+    const isParametric = isVariantParametric(variant);
     const { localUri, isLoading, error } = useDownload3dModel(variant.fileURL, `${variant.id}:${hashString(variant.fileURL)}`);
+    const [parametricDef, setParametricDef] = useState<ParametricModelDefinition | null>(null);
     const groupRef = useRef<THREE.Group | null>(null);
     const edgeLinesRef = useRef<THREE.LineSegments[]>([]);
     const meshOriginalsRef = useRef<WeakMap<THREE.Mesh, THREE.Material>>(new WeakMap());
@@ -333,7 +355,61 @@ function AdditiveVariantMesh({
     }, []);
 
     useEffect(() => {
-        if (!localUri) return;
+        if (!isParametric || !localUri) {
+            setParametricDef(null);
+            return;
+        }
+        let cancelled = false;
+        setSlotMapsReady(false);
+        loadParametricModelFromUri(localUri)
+            .then((def) => {
+                if (!cancelled) setParametricDef(def);
+            })
+            .catch((err) => {
+                console.warn('Failed to load parametric additive variant:', err);
+                if (!cancelled) setParametricDef(null);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [isParametric, localUri]);
+
+    const evaluatedParametric = React.useMemo(
+        () => (isParametric && parametricDef ? evaluateParametricModel(parametricDef, parametricValues) : null),
+        [isParametric, parametricDef, parametricValues]
+    );
+
+    const parametricBuilt = React.useMemo(
+        () => (evaluatedParametric ? buildParametricSceneGroup(evaluatedParametric) : null),
+        [evaluatedParametric]
+    );
+
+    useEffect(() => {
+        if (!isParametric) return;
+        if (!parametricBuilt || !evaluatedParametric) {
+            groupRef.current = null;
+            setSlotMaps(null);
+            setSlotMapsReady(false);
+            return;
+        }
+        const group = parametricBuilt.group;
+        groupRef.current = group;
+        meshOriginalsRef.current = new WeakMap();
+        group.traverse((child) => {
+            if (child instanceof THREE.Mesh && child.material && !Array.isArray(child.material)) {
+                meshOriginalsRef.current.set(child, child.material.clone());
+            }
+        });
+        setSlotMaps(buildParametricSlotIndexMaps(evaluatedParametric.slots));
+        setSlotMapsReady(true);
+        setGroupVersion(v => v + 1);
+        return () => {
+            parametricBuilt.disposeGeometries();
+        };
+    }, [isParametric, parametricBuilt, evaluatedParametric]);
+
+    useEffect(() => {
+        if (isParametric || !localUri) return;
         let cancelled = false;
         setSlotMapsReady(false);
         (async () => {
@@ -351,7 +427,7 @@ function AdditiveVariantMesh({
         return () => {
             cancelled = true;
         };
-    }, [localUri]);
+    }, [isParametric, localUri]);
 
     useEffect(() => {
         const group = groupRef.current;
@@ -407,7 +483,15 @@ function AdditiveVariantMesh({
                     if (currentVersion !== applyVersionRef.current) return;
                     texture.wrapS = THREE.RepeatWrapping;
                     texture.wrapT = THREE.RepeatWrapping;
-                    if (override.scaleU > 0 && override.scaleV > 0 && texture.image?.width && texture.image?.height) {
+                    if (isParametric) {
+                        texture.colorSpace = THREE.SRGBColorSpace;
+                        const [repeatU, repeatV] = computeMeterUvTextureRepeat(
+                            override,
+                            texture.image?.width,
+                            texture.image?.height
+                        );
+                        texture.repeat.set(repeatU, repeatV);
+                    } else if (override.scaleU > 0 && override.scaleV > 0 && texture.image?.width && texture.image?.height) {
                         texture.repeat.set(
                             (override.scaleU * dimensions[0]) / texture.image.width,
                             (override.scaleV * dimensions[1]) / texture.image.height
@@ -425,33 +509,17 @@ function AdditiveVariantMesh({
                 }
             );
         });
-    }, [groupVersion, slotMaps, slotMapsReady, materialOverrides, instanceOverrides, globalMaterials, globalMaterialsRaw, materialDataById, objectSlotTypes, typeToDesignSlot, dimensions[0], dimensions[1], dimensions[2]]);
+    }, [isParametric, groupVersion, slotMaps, slotMapsReady, materialOverrides, instanceOverrides, globalMaterials, globalMaterialsRaw, materialDataById, objectSlotTypes, typeToDesignSlot, dimensions[0], dimensions[1], dimensions[2]]);
 
     useEffect(() => {
         const group = groupRef.current;
         if (!group) return;
 
-        const lines: THREE.LineSegments[] = [];
-        group.traverse((child) => {
-            if (child instanceof THREE.Mesh) {
-                const edgeGeometry = new THREE.EdgesGeometry(child.geometry, 30);
-                const line = new THREE.LineSegments(edgeGeometry, new THREE.LineBasicMaterial({ color: 'black' }));
-                line.position.copy(child.position);
-                line.rotation.copy(child.rotation);
-                line.scale.copy(child.scale);
-                line.visible = false;
-                child.parent?.add(line);
-                lines.push(line);
-            }
-        });
+        const lines = createEdgeOutlines(group);
         edgeLinesRef.current = lines;
 
         return () => {
-            lines.forEach((line) => {
-                line.parent?.remove(line);
-                line.geometry.dispose();
-                (line.material as THREE.Material).dispose();
-            });
+            disposeEdgeOutlines(lines);
             edgeLinesRef.current = [];
         };
     }, [localUri, groupVersion]);
@@ -462,12 +530,7 @@ function AdditiveVariantMesh({
         group.traverse((child) => {
             if (child instanceof THREE.Mesh) child.visible = !hideObject;
         });
-        edgeLinesRef.current.forEach((line) => {
-            line.visible = !!hideObject || !!isSelected;
-            const material = line.material as THREE.LineBasicMaterial;
-            material.depthTest = !isSelected;
-            line.renderOrder = isSelected ? 999 : 0;
-        });
+        updateEdgeOutlines(edgeLinesRef.current, !!hideObject, !!isSelected);
     }, [hideObject, isSelected, groupVersion]);
 
     const [gltfFailed, setGltfFailed] = useState(false);
@@ -477,6 +540,15 @@ function AdditiveVariantMesh({
     }, [localUri]);
 
     if (isLoading || error || !localUri || gltfFailed) return null;
+
+    if (isParametric) {
+        if (!parametricBuilt) return null;
+        return (
+            <group {...gltfHandlers}>
+                <primitive object={parametricBuilt.group} dispose={null} />
+            </group>
+        );
+    }
 
     return (
         <GltfErrorBoundary key={localUri} onError={() => setGltfFailed(true)}>
@@ -535,13 +607,25 @@ export function DesignObject3D({
         () => resolveVariantMeshes(obj.modelUrl, activeVariants),
         [obj.modelUrl, activeVariants]
     );
+    const replaceVariant = React.useMemo(
+        () => getActiveReplaceVariant(activeVariants),
+        [activeVariants]
+    );
     const primaryVariantKey = React.useMemo(() => {
-        const replaceVariant = [...activeVariants].reverse().find(v => v.mode === 'replace' && v.fileURL);
         return replaceVariant
             ? `${obj.id}:replace:${replaceVariant.id}:${hashString(primaryModelUrl)}`
             : `${obj.id}:primary:${hashString(primaryModelUrl)}`;
-    }, [activeVariants, obj.id, primaryModelUrl]);
+    }, [replaceVariant, obj.id, primaryModelUrl]);
     const { localUri, isLoading, error } = useDownload3dModel(primaryModelUrl, primaryVariantKey);
+    const isParametric = React.useMemo(
+        () =>
+            resolveGeometryType(
+                replaceVariant ? replaceVariant.variantProperties : obj.objectProperties,
+                primaryModelUrl
+            ) === 'parametric',
+        [replaceVariant, primaryModelUrl, obj.objectProperties]
+    );
+    const [parametricDef, setParametricDef] = useState<ParametricModelDefinition | null>(null);
     const [isDesktop, setIsDesktop] = useState(false);
 
     const [isDragging, setIsDragging] = useState(false);
@@ -575,6 +659,37 @@ export function DesignObject3D({
     const [groupReady, setGroupReady] = useState(false);
     const [slotMapsReady, setSlotMapsReady] = useState(false);
     const [texturesResolved, setTexturesResolved] = useState(false);
+
+    useEffect(() => {
+        if (!isParametric || !localUri) {
+            setParametricDef(null);
+            return;
+        }
+        let cancelled = false;
+        setSlotMapsReady(false);
+        setGroupReady(false);
+        loadParametricModelFromUri(localUri)
+            .then((def) => {
+                if (!cancelled) setParametricDef(def);
+            })
+            .catch((err) => {
+                console.warn('Failed to load parametric model:', err);
+                if (!cancelled) setGltfFailed(true);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [isParametric, localUri]);
+
+    const evaluatedParametric = React.useMemo(
+        () => (isParametric && parametricDef ? evaluateParametricModel(parametricDef, obj.parametricValues) : null),
+        [isParametric, parametricDef, obj.parametricValues]
+    );
+
+    const parametricBuilt = React.useMemo(
+        () => (evaluatedParametric ? buildParametricSceneGroup(evaluatedParametric) : null),
+        [evaluatedParametric]
+    );
     const [gltfVersion, setGltfVersion] = useState(0);
     const [modelFitSize, setModelFitSize] = useState<THREE.Vector3 | null>(null);
     const onSlotsDiscoveredRef = useRef(onSlotsDiscovered);
@@ -603,39 +718,67 @@ export function DesignObject3D({
     }, []);
 
     useEffect(() => {
+      if (!isParametric) return;
+      if (!parametricBuilt || !evaluatedParametric) {
+        gltfRef.current = null;
+        setGroupReady(false);
+        setSlotMapsReady(false);
+        setTexturesResolved(false);
+        return;
+      }
+
+      const group = parametricBuilt.group;
+      gltfRef.current = group;
+      meshOriginalMaterialsRef.current = new WeakMap();
+      const preserved = new Map<number, THREE.Material>();
+
+      group.traverse((child) => {
+        if (child instanceof THREE.Mesh && child.material && !Array.isArray(child.material)) {
+          const origMat = child.material.clone();
+          meshOriginalMaterialsRef.current.set(child, origMat);
+          child.material = createWhitePlaceholderMaterial(origMat);
+          const slot = typeof child.userData?.materialSlot === 'number' ? child.userData.materialSlot : 0;
+          if (!preserved.has(slot)) {
+            preserved.set(slot, origMat.clone());
+          }
+        }
+      });
+
+      originalMaterialsRef.current = preserved;
+      slotMapsRef.current = buildParametricSlotIndexMaps(evaluatedParametric.slots);
+      setSlotMapsReady(true);
+      setTexturesResolved(false);
+      setGroupReady(true);
+      setGltfVersion(version => version + 1);
+
+      if (evaluatedParametric.slots.length > 0 && !slotsDiscoveredRef.current) {
+        slotsDiscoveredRef.current = true;
+        onSlotsDiscoveredRef.current?.(obj.id, evaluatedParametric.slots);
+      }
+
+      return () => {
+        parametricBuilt.disposeGeometries();
+      };
+    }, [isParametric, parametricBuilt, evaluatedParametric, obj.id]);
+
+    useEffect(() => {
       const group = gltfRef.current;
-      if (!group || !groupReady) {
+      if (isParametric || !group || !groupReady) {
         setModelFitSize(null);
         return;
       }
       setModelFitSize(measureModelSizeInParent(group));
-    }, [gltfVersion, groupReady]);
+    }, [isParametric, gltfVersion, groupReady]);
 
     useEffect(() => {
       const group = gltfRef.current;
       if (!group || !groupReady) return;
 
-      const lines: THREE.LineSegments[] = [];
-      group.traverse((child) => {
-        if (child instanceof THREE.Mesh) {
-          const edgeGeometry = new THREE.EdgesGeometry(child.geometry, 30);
-          const line = new THREE.LineSegments(edgeGeometry, new THREE.LineBasicMaterial({ color: 'black' }));
-          line.position.copy(child.position);
-          line.rotation.copy(child.rotation);
-          line.scale.copy(child.scale);
-          line.visible = false;
-          child.parent?.add(line);
-          lines.push(line);
-        }
-      });
+      const lines = createEdgeOutlines(group);
       edgeLinesRef.current = lines;
 
       return () => {
-        lines.forEach((line) => {
-          line.parent?.remove(line);
-          line.geometry.dispose();
-          (line.material as THREE.Material).dispose();
-        });
+        disposeEdgeOutlines(lines);
         edgeLinesRef.current = [];
       };
     }, [groupReady, gltfVersion]);
@@ -654,16 +797,11 @@ export function DesignObject3D({
       group.traverse((child) => {
         if (child instanceof THREE.Mesh) child.visible = !hide;
       });
-      edgeLinesRef.current.forEach((line) => {
-        line.visible = hide || !!isSelected;
-        const material = line.material as THREE.LineBasicMaterial;
-        material.depthTest = !isSelected;
-        line.renderOrder = isSelected ? 999 : 0;
-      });
+      updateEdgeOutlines(edgeLinesRef.current, hide, !!isSelected);
     }, [obj.hidden, groupReady, gltfVersion, forcedHidden, isSelected]);
 
     useEffect(() => {
-      if (!localUri) return;
+      if (isParametric || !localUri) return;
       let cancelled = false;
       setSlotMapsReady(false);
       (async () => {
@@ -684,12 +822,12 @@ export function DesignObject3D({
       return () => {
         cancelled = true;
       };
-    }, [localUri]);
+    }, [isParametric, localUri]);
 
     useEffect(() => {
       const group = gltfRef.current;
       const maps = slotMapsRef.current;
-      if (!group || !maps || !slotMapsReady) return;
+      if (isParametric || !group || !maps || !slotMapsReady) return;
 
       const { slots, originalMaterials } = collectSlots(group, maps);
       const preservedMaterials = new Map<number, THREE.Material>(originalMaterials);
@@ -709,7 +847,7 @@ export function DesignObject3D({
         slotsDiscoveredRef.current = true;
         onSlotsDiscoveredRef.current?.(obj.id, slots);
       }
-    }, [groupReady, gltfVersion, slotMapsReady, obj.id]);
+    }, [isParametric, groupReady, gltfVersion, slotMapsReady, obj.id]);
 
     const modelKey = `${obj.modelId}:${obj.version}`;
     const objectSlotTypes = slotTypesByModel ? slotTypesByModel[modelKey] ?? null : undefined;
@@ -799,7 +937,15 @@ export function DesignObject3D({
                 texture.wrapS = THREE.RepeatWrapping;
                 texture.wrapT = THREE.RepeatWrapping;
 
-                if (
+                if (isParametric) {
+                  texture.colorSpace = THREE.SRGBColorSpace;
+                  const [repeatU, repeatV] = computeMeterUvTextureRepeat(
+                    override,
+                    texture.image?.width,
+                    texture.image?.height
+                  );
+                  texture.repeat.set(repeatU, repeatV);
+                } else if (
                   override.scaleU > 0 &&
                   override.scaleV > 0 &&
                   texture.image?.width &&
@@ -839,7 +985,7 @@ export function DesignObject3D({
       } else {
         setTexturesResolved(false);
       }
-    }, [instanceOverrides, globalMaterials, globalMaterialsRaw, materialDataById, obj.materialOverrides, obj.modelId, localUri, dimensions[0], dimensions[1], dimensions[2], slotMapsReady, groupReady, gltfVersion, objectSlotTypes, slotTypesByModel, typeToDesignSlot]);
+    }, [isParametric, instanceOverrides, globalMaterials, globalMaterialsRaw, materialDataById, obj.materialOverrides, obj.modelId, localUri, dimensions[0], dimensions[1], dimensions[2], slotMapsReady, groupReady, gltfVersion, objectSlotTypes, slotTypesByModel, typeToDesignSlot]);
 
     const isDraggingRef = useRef(false);
     const onDragStateChangeRef = useRef(onDragStateChange);
@@ -1163,26 +1309,79 @@ export function DesignObject3D({
  
 
 
-     const fitScale: [number, number, number] = fitScaleFromSize(modelFitSize, dimensions) ?? [1, 1, 1];
+     const fitScale: [number, number, number] = isParametric
+       ? [1, 1, 1]
+       : (fitScaleFromSize(modelFitSize, dimensions) ?? [1, 1, 1]);
      const isTextureLoading = !groupReady || !slotMapsReady || !texturesResolved;
+     const glbAdditives = additiveMeshes.filter((v) => !isVariantParametric(v));
+     const parametricAdditives = additiveMeshes.filter((v) => isVariantParametric(v));
  
      return (
          <group>
              <group position={modelPosition} rotation={[0, effectiveRotation, 0]}>
-                 <group scale={fitScale}>
-                     <GltfErrorBoundary key={localUri} onError={() => setGltfFailed(true)}>
-                         <Suspense fallback={null}>
-                             <Gltf
-                                 key={localUri}
-                                 ref={handleGltfReady}
-                                 src={localUri}
-                                 rotation={[0, -Math.PI / 2, 0]}
-                                 scale={modelScale || 1}
-                                 {...gltfHandlers}
+                 {isParametric ? (
+                     <>
+                         <group {...gltfHandlers}>
+                             {parametricBuilt && (
+                                 <primitive object={parametricBuilt.group} dispose={null} />
+                             )}
+                         </group>
+                         {additiveMeshes.map((variant) => (
+                             <AdditiveVariantMesh
+                                 key={variant.id}
+                                 variant={variant}
+                                 modelScale={modelScale}
+                                 gltfHandlers={gltfHandlers}
+                                 hideObject={hideObject}
+                                 isSelected={isSelected}
+                                 dimensions={dimensions}
+                                 parametricValues={obj.parametricValues}
+                                 materialOverrides={obj.materialOverrides}
+                                 instanceOverrides={instanceOverrides}
+                                 globalMaterials={globalMaterials}
+                                 globalMaterialsRaw={globalMaterialsRaw}
+                                 materialDataById={materialDataById}
+                                 objectSlotTypes={objectSlotTypes}
+                                 typeToDesignSlot={typeToDesignSlot}
                              />
-                         </Suspense>
-                     </GltfErrorBoundary>
-                     {additiveMeshes.map((variant) => (
+                         ))}
+                     </>
+                 ) : (
+                 <>
+                     <group scale={fitScale}>
+                         <GltfErrorBoundary key={localUri} onError={() => setGltfFailed(true)}>
+                             <Suspense fallback={null}>
+                                 <Gltf
+                                     key={localUri}
+                                     ref={handleGltfReady}
+                                     src={localUri}
+                                     rotation={[0, -Math.PI / 2, 0]}
+                                     scale={modelScale || 1}
+                                     {...gltfHandlers}
+                                 />
+                             </Suspense>
+                         </GltfErrorBoundary>
+                         {glbAdditives.map((variant) => (
+                             <AdditiveVariantMesh
+                                 key={variant.id}
+                                 variant={variant}
+                                 modelScale={modelScale}
+                                 gltfHandlers={gltfHandlers}
+                                 hideObject={hideObject}
+                                 isSelected={isSelected}
+                                 dimensions={dimensions}
+                                 parametricValues={obj.parametricValues}
+                                 materialOverrides={obj.materialOverrides}
+                                 instanceOverrides={instanceOverrides}
+                                 globalMaterials={globalMaterials}
+                                 globalMaterialsRaw={globalMaterialsRaw}
+                                 materialDataById={materialDataById}
+                                 objectSlotTypes={objectSlotTypes}
+                                 typeToDesignSlot={typeToDesignSlot}
+                             />
+                         ))}
+                     </group>
+                     {parametricAdditives.map((variant) => (
                          <AdditiveVariantMesh
                              key={variant.id}
                              variant={variant}
@@ -1191,6 +1390,7 @@ export function DesignObject3D({
                              hideObject={hideObject}
                              isSelected={isSelected}
                              dimensions={dimensions}
+                             parametricValues={obj.parametricValues}
                              materialOverrides={obj.materialOverrides}
                              instanceOverrides={instanceOverrides}
                              globalMaterials={globalMaterials}
@@ -1200,7 +1400,8 @@ export function DesignObject3D({
                              typeToDesignSlot={typeToDesignSlot}
                          />
                      ))}
-                 </group>
+                 </>
+                 )}
 
                  {isTextureLoading && !hideObject && (
                      <LoadingSpinner3D position={[dimensions[0] / 2, dimensions[1] / 2, dimensions[2] / 2]} />
@@ -1229,7 +1430,7 @@ export function DesignObject3D({
                              }}
                          >
                              {dragIconTexture && (
-                                 <sprite scale={[1, 1, 1]} renderOrder={995}>
+                                 <sprite scale={[1, 1, 1]} renderOrder={1005}>
                                      <spriteMaterial
                                          map={dragIconTexture}
                                          color="white"

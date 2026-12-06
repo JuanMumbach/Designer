@@ -87,6 +87,7 @@ export interface DesignObject {
     materialOverrides?: MaterialOverrides;
     hidden?: boolean;
     backsplash?: CounterBacksplashConfig;
+    parametricValues?: Record<string, number>;
 }
 
 export function createDesignObject(template: ObjectTemplate, position?: [number, number, number]): DesignObject {
@@ -150,6 +151,7 @@ export function duplicateDesignObject(
         budgetEntries: object.budgetEntries ? object.budgetEntries.map(b => ({ ...b })) : undefined,
         hidden: false,
         backsplash: object.backsplash ? { ...object.backsplash } : undefined,
+        parametricValues: object.parametricValues ? { ...object.parametricValues } : undefined,
     };
 }
 
@@ -374,7 +376,7 @@ export default function DesignObjectsRenderer({
   objects: DesignObject[],
   origin: [number, number, number],
   onObjectInteraction: (object: DesignObject) => void,
-  onObjectEdited?: (id: string, updates: { name: string, position: [number, number, number], rotation?: number, materialOverrides?: MaterialOverrides, hidden?: boolean }) => void,
+  onObjectEdited?: (id: string, updates: { name: string, position: [number, number, number], rotation?: number, materialOverrides?: MaterialOverrides, hidden?: boolean, dimensions?: [number, number, number], selectedVariants?: Record<string, string | null>, parametricValues?: Record<string, number> }) => void,
   onObjectDeleted?: (id: string) => void,
   onEditObject?: (object: DesignObject) => void,
   onObjectDuplicate?: (object: DesignObject) => void,
@@ -504,7 +506,7 @@ function DesignObjectWithMaterials({
   rotation?: number,
   isSelected?: boolean,
   onObjectInteraction: (object: DesignObject) => void,
-  onObjectEdited?: (id: string, updates: { name: string, position: [number, number, number], rotation?: number, materialOverrides?: MaterialOverrides, hidden?: boolean }) => void,
+  onObjectEdited?: (id: string, updates: { name: string, position: [number, number, number], rotation?: number, materialOverrides?: MaterialOverrides, hidden?: boolean, dimensions?: [number, number, number], selectedVariants?: Record<string, string | null>, parametricValues?: Record<string, number> }) => void,
   onObjectDeleted?: (id: string) => void,
   onEditObject?: (object: DesignObject) => void,
   onObjectDuplicate?: (object: DesignObject) => void,
