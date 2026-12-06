@@ -4,6 +4,7 @@ export interface CutPiece {
   moduleName?: string;
   widthMm: number;
   heightMm: number;
+  allowRotation?: boolean;
 }
 
 export interface PlacedCutPiece extends CutPiece {
@@ -46,7 +47,9 @@ export function simulateBoardCuts(pieces: CutPiece[], boardWidthMm: number, boar
     }
     ids.add(piece.id);
     const orientations = [{ width: piece.widthMm, height: piece.heightMm, rotated: false }];
-    if (allowRotation && piece.widthMm !== piece.heightMm) orientations.push({ width: piece.heightMm, height: piece.widthMm, rotated: true });
+    if (allowRotation && piece.allowRotation !== false && piece.widthMm !== piece.heightMm) {
+      orientations.push({ width: piece.heightMm, height: piece.widthMm, rotated: true });
+    }
     if (!orientations.some((orientation) => orientation.width <= boardWidthMm && orientation.height <= boardHeightMm)) {
       result.unplaced.push({ piece, reason: 'La pieza no entra en la placa, incluso con giro.' });
       continue;

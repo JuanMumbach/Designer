@@ -35,6 +35,9 @@ export function resolveMeshSlot(
   mesh: THREE.Mesh,
   maps: SlotIndexMaps
 ): number | null {
+  if (typeof mesh.userData?.materialSlot === 'number' && Number.isInteger(mesh.userData.materialSlot)) {
+    return mesh.userData.materialSlot;
+  }
   const materialName = (mesh.material as THREE.Material | null)?.name;
   if (materialName) {
     const byName = maps.materialNameToSlot.get(materialName);
@@ -43,6 +46,23 @@ export function resolveMeshSlot(
   const byIdentifier = maps.identifierToSlot.get(sanitizeNodeName(mesh.name));
   if (byIdentifier !== undefined) return byIdentifier;
   return null;
+}
+
+export function buildParametricSlotIndexMaps(
+  slots: MaterialSlotInfo[]
+): SlotIndexMaps {
+  const materialNameToSlot = new Map<string, number>();
+  const identifierToSlot = new Map<string, number>();
+  for (const s of slots) {
+    if (s.slot < 0) continue;
+    if (s.displayName && !materialNameToSlot.has(s.displayName)) {
+      materialNameToSlot.set(s.displayName, s.slot);
+    }
+    if (s.displayName && !identifierToSlot.has(sanitizeNodeName(s.displayName))) {
+      identifierToSlot.set(sanitizeNodeName(s.displayName), s.slot);
+    }
+  }
+  return { materialNameToSlot, identifierToSlot };
 }
 
 export function resolveSlotName(

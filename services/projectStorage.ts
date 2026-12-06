@@ -48,6 +48,7 @@ export interface ProjectInstance {
   hidden?: boolean;
   backsplash?: import('@/components/DesignScreen/3dView/DesignObjects').CounterBacksplashConfig;
   selectedVariants?: Record<string, string | null>;
+  parametricValues?: Record<string, number>;
 }
 
 export interface ProjectStateDTO {
@@ -152,6 +153,9 @@ export function serializeProjectState(
       ...(obj.hidden !== undefined ? { hidden: obj.hidden } : {}),
       ...(obj.backsplash ? { backsplash: obj.backsplash } : {}),
       ...(obj.selectedVariants !== undefined ? { selectedVariants: obj.selectedVariants } : {}),
+      ...(obj.parametricValues && Object.keys(obj.parametricValues).length > 0
+        ? { parametricValues: obj.parametricValues }
+        : {}),
     })),
   };
 }
@@ -186,6 +190,17 @@ export async function deserializeProjectState(
     const materialOverrides = inst.materialOverrides
       ?? (hasLegacyOverrides ? legacyOverrides : undefined);
 
+    const sanitizedParametricValues = (() => {
+      if (!inst.parametricValues || typeof inst.parametricValues !== 'object') return undefined;
+      const clean: Record<string, number> = {};
+      for (const [key, val] of Object.entries(inst.parametricValues)) {
+        if (typeof val === 'number' && Number.isFinite(val)) {
+          clean[key] = val;
+        }
+      }
+      return Object.keys(clean).length > 0 ? clean : undefined;
+    })();
+
     return {
       ...(inst.materialParts !== undefined ? { materialParts: inst.materialParts } : {}),
       ...(inst.budgetEntries !== undefined ? { budgetEntries: inst.budgetEntries } : {}),
@@ -197,12 +212,13 @@ export async function deserializeProjectState(
       rotation: inst.rotation[1],
       dimensions: inst.scale,
       color: inst.color || '#ffffff',
-      modelUrl: modelUrl || '', // What if modelUrl is undefined?
+      modelUrl: modelUrl || '',
       objectProperties: inst.objectProperties,
       materialOverrides,
       hidden: inst.hidden,
       backsplash: inst.backsplash,
       selectedVariants: inst.selectedVariants,
+      ...(sanitizedParametricValues ? { parametricValues: sanitizedParametricValues } : {}),
     };
   }));
 

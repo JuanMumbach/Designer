@@ -19,6 +19,7 @@ import {
   Workspace,
 } from '../api';
 import { parseObjectProperties } from '../useFurnitureModels';
+import { resolveGeometryType } from '../parametricModel';
 import { applyCatalogDeltaToSnapshot } from './inMemoryStore';
 import { assetStore, localStore, networkMonitor } from './index';
 import {
@@ -142,6 +143,14 @@ export function buildObjectTemplatesFromSnapshot(snapshot: CatalogSnapshot): Obj
         .sort((a, b) => b.version - a.version)[0];
     if (!version) continue;
 
+    const parsedProps = parseObjectProperties(version.objectProperties);
+    const resolvedGeometryType = resolveGeometryType(parsedProps, version.fileURL);
+    const mergedProps = parsedProps?.geometryType
+      ? parsedProps
+      : resolvedGeometryType === 'parametric'
+        ? { ...(parsedProps ?? {}), geometryType: 'parametric' as const }
+        : parsedProps;
+
     templates.push({
       id: model.id,
       version: version.version,
@@ -153,7 +162,7 @@ export function buildObjectTemplatesFromSnapshot(snapshot: CatalogSnapshot): Obj
       depth: version.sizeZ,
       categoryId: model.categoryId || undefined,
       variants: version.variants,
-      objectProperties: parseObjectProperties(version.objectProperties),
+      objectProperties: mergedProps,
     });
   }
   return templates;

@@ -14,20 +14,44 @@ import { networkMonitor } from './offline';
 import { getWorkspaceCatalogObjectsOfflineFirst } from './offline/catalogSync';
 import { parseDefaultVariantsSegment } from './variants';
 
+function normalizeGeometryType(raw: unknown): 'glb' | 'parametric' | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const norm = raw.trim().toLowerCase();
+  if (norm === 'parametric') return 'parametric';
+  if (norm === 'glb') return 'glb';
+  return undefined;
+}
+
 export function parseObjectProperties(raw: unknown): ObjectProperties | undefined {
   if (!raw) return undefined;
 
+  if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+    try {
+      const parsedJson = JSON.parse(raw) as unknown;
+      if (parsedJson && typeof parsedJson === 'object') {
+        return parseObjectProperties(parsedJson);
+      }
+    } catch {
+      return undefined;
+    }
+  }
+
   if (typeof raw !== 'string') {
     const obj = raw as Record<string, unknown>;
+    const geometryType = normalizeGeometryType(obj.geometryType ?? obj['geometry-type']);
     const behaviour = (
       obj.movingBehaviour ??
-      obj['moving-behaviour']
+      obj['moving-behaviour'] ??
+      obj['moving-behavior']
     ) as string | undefined;
     const h = obj.height as number | undefined;
     const defVars = (obj.defaultVariants ?? obj['default-variants']) as Record<string, string | null> | undefined;
 
-    if (behaviour || h !== undefined || defVars) {
+    if (geometryType || behaviour || h !== undefined || defVars) {
       const result: ObjectProperties = {};
+      if (geometryType) {
+        result.geometryType = geometryType;
+      }
       if (behaviour) {
         result.movingBehaviour = behaviour.toLowerCase() as 'counter' | 'cupboard' | 'free';
       }
@@ -51,7 +75,10 @@ export function parseObjectProperties(raw: unknown): ObjectProperties | undefine
     if (colonIndex === -1) continue;
     const key = trimmed.slice(0, colonIndex).trim().toLowerCase();
     const value = trimmed.slice(colonIndex + 1).trim();
-    if (key === 'moving-behavior') {
+    if (key === 'geometrytype' || key === 'geometry-type') {
+      const parsedGeometryType = normalizeGeometryType(value);
+      if (parsedGeometryType) result.geometryType = parsedGeometryType;
+    } else if (key === 'moving-behavior' || key === 'moving-behaviour') {
       result.movingBehaviour = value.toLowerCase() as 'counter' | 'cupboard' | 'free';
     } else if (key === 'height') {
       const parsed = parseFloat(value);

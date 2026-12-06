@@ -70,7 +70,16 @@ export function collectMaterialDemand(rows: { object: { id: string; name: string
     demand.areaM2 += cost.areaM2;
     demand.count += cost.part.quantity;
     if (demand.count > 5000) { demand.error = 'La simulación admite hasta 5000 piezas por material.'; demand.pieces = []; continue; }
-    for (let index = 0; index < cost.part.quantity; index++) demand.pieces.push({ id: `${row.object.id}:${cost.part.id}:${index}`, name: cost.part.name, moduleName: row.object.name, widthMm: cost.part.widthMm, heightMm: cost.part.heightMm });
+    for (let index = 0; index < cost.part.quantity; index++) {
+      demand.pieces.push({
+        id: `${row.object.id}:${cost.part.id}:${index}`,
+        name: cost.part.name,
+        moduleName: row.object.name,
+        widthMm: cost.part.widthMm,
+        heightMm: cost.part.heightMm,
+        ...(cost.part.allowRotation === false ? { allowRotation: false } : {}),
+      });
+    }
   }
   return [...demands.values()];
 }

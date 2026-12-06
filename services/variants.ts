@@ -1,6 +1,13 @@
 import { ModelBudgetEntry } from './budget';
 import { MaterialPart } from './materialParts';
 import { ObjectProperties, ObjectVersion } from './api';
+import {
+  evaluateParametricModel,
+  GeometryType,
+  parametricBoardsToMaterialParts,
+  ParametricModelDefinition,
+  resolveGeometryType,
+} from './parametricModel';
 
 export type VariantMode = 'additive' | 'replace';
 
@@ -23,6 +30,7 @@ export interface VariantProperties {
   label?: string;
   allowNone?: boolean;
   handleType?: string;
+  geometryType?: GeometryType;
   raw?: Record<string, string>;
 }
 
@@ -395,12 +403,21 @@ export interface ObjectVariant {
   lastUpdate?: string;
 }
 
+function normalizeVariantGeometryType(raw: unknown): GeometryType | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const norm = raw.trim().toLowerCase();
+  if (norm === 'parametric') return 'parametric';
+  if (norm === 'glb') return 'glb';
+  return undefined;
+}
+
 function finalizeParsedVariantProperties(input: {
   group: string;
   label?: string;
   allowNone?: boolean;
   handleType?: string;
   handlePosition?: string;
+  geometryType?: GeometryType;
   raw?: Record<string, string>;
 }): VariantProperties {
   let group = input.group || 'general';
@@ -439,6 +456,7 @@ function finalizeParsedVariantProperties(input: {
     label,
     allowNone: input.allowNone,
     handleType: input.handleType,
+    ...(input.geometryType ? { geometryType: input.geometryType } : {}),
     raw: input.raw,
   };
 }
@@ -453,6 +471,7 @@ export function parseVariantProperties(raw: unknown): VariantProperties {
     const allowNone = typeof obj.allowNone === 'boolean' ? obj.allowNone : undefined;
     const rawHandle = obj.handleType ?? obj['handle-type'] ?? obj['handle_type'];
     const handleType = typeof rawHandle === 'string' && rawHandle.trim() ? rawHandle.trim() : undefined;
+    const geometryType = normalizeVariantGeometryType(obj.geometryType ?? obj['geometry-type']);
     const rawPos =
       obj.handlePosition ??
       obj['handle-position'] ??
@@ -462,7 +481,7 @@ export function parseVariantProperties(raw: unknown): VariantProperties {
       obj.subgroup ??
       obj.zone;
     const handlePosition = typeof rawPos === 'string' && rawPos.trim() ? rawPos.trim() : undefined;
-    return finalizeParsedVariantProperties({ group, label, allowNone, handleType, handlePosition });
+    return finalizeParsedVariantProperties({ group, label, allowNone, handleType, handlePosition, geometryType });
   }
 
   if (typeof raw !== 'string') return { group: 'general', baseGroup: 'general' };
@@ -482,6 +501,7 @@ export function parseVariantProperties(raw: unknown): VariantProperties {
   let allowNone: boolean | undefined;
   let handleType: string | undefined;
   let handlePosition: string | undefined;
+  let geometryType: GeometryType | undefined;
   const otherProps: Record<string, string> = {};
 
   const segments = trimmedRaw.split(';');
@@ -499,6 +519,9 @@ export function parseVariantProperties(raw: unknown): VariantProperties {
       label = value;
     } else if (key === 'allow-none' || key === 'allownone') {
       allowNone = value.toLowerCase() === 'true';
+    } else if (key === 'geometrytype' || key === 'geometry-type') {
+      const parsedGeom = normalizeVariantGeometryType(value);
+      if (parsedGeom) geometryType = parsedGeom;
     } else if (key === 'handle-type' || key === 'handletype' || key === 'handle_type') {
       if (value) handleType = value;
     } else if (
@@ -522,6 +545,7 @@ export function parseVariantProperties(raw: unknown): VariantProperties {
     allowNone,
     handleType,
     handlePosition,
+    geometryType,
     raw: Object.keys(otherProps).length > 0 ? otherProps : undefined,
   });
 }
@@ -540,6 +564,9 @@ export function serializeVariantProperties(props: VariantProperties): string {
         .replace(/-(?:top|superiores?|bottom|inferiores?)$/, '') || 'handles'
     : rawGroup;
   const segments: string[] = [`group:${baseGroup}`];
+  if (props.geometryType === 'parametric') {
+    segments.push('geometryType:parametric');
+  }
   if (props.label?.trim()) {
     segments.push(`label:${props.label.trim()}`);
   }
@@ -558,6 +585,8 @@ export function serializeVariantProperties(props: VariantProperties): string {
         k !== 'group' &&
         k !== 'label' &&
         k !== 'allow-none' &&
+        k !== 'geometrytype' &&
+        k !== 'geometry-type' &&
         k !== 'handle-type' &&
         k !== 'handletype' &&
         k !== 'handle_type' &&
@@ -736,6 +765,22 @@ export function resolveActiveVariants(
   return active;
 }
 
+export function isVariantParametric(
+  variant: Pick<ObjectVariant, 'variantProperties' | 'fileURL'> | undefined | null
+): boolean {
+  if (!variant) return false;
+  if (typeof resolveGeometryType === 'function') {
+    return resolveGeometryType(variant.variantProperties, variant.fileURL) === 'parametric';
+  }
+  return false;
+}
+
+export function getActiveReplaceVariant(
+  activeVariants: ObjectVariant[]
+): ObjectVariant | undefined {
+  return [...activeVariants].reverse().find((v) => v.mode === 'replace' && Boolean(v.fileURL));
+}
+
 export function resolveVariantMeshes(
   baseModelUrl: string,
   activeVariants: ObjectVariant[]
@@ -887,8 +932,11 @@ export function resolveEffectiveModuleInventory(
     variants?: ObjectVariant[];
     selectedVariants?: Record<string, string | null>;
     objectProperties?: ObjectProperties;
+    parametricValues?: Record<string, number>;
   },
-  defaultHandleType?: string | null
+  defaultHandleType?: string | null,
+  parametricDefinition?: ParametricModelDefinition | null,
+  variantParametricDefinitions?: Record<string, ParametricModelDefinition | null> | null
 ): {
   parts: MaterialPart[];
   entries: ModelBudgetEntry[];
@@ -910,8 +958,49 @@ export function resolveEffectiveModuleInventory(
   if (instance.materialParts !== undefined) {
     parts = instance.materialParts;
   } else {
-    const baseParts = version?.materialParts ?? [];
-    parts = applyMaterialPartsDeltas(baseParts, activeVariants);
+    const canEvalParametric =
+      typeof evaluateParametricModel === 'function' &&
+      typeof parametricBoardsToMaterialParts === 'function';
+    const replaceVariant = getActiveReplaceVariant(activeVariants);
+    let baseParts: MaterialPart[];
+
+    if (replaceVariant) {
+      const replaceDef = isVariantParametric(replaceVariant)
+        ? variantParametricDefinitions?.[replaceVariant.id]
+        : null;
+      if (replaceDef && canEvalParametric) {
+        const evaluated = evaluateParametricModel(replaceDef, instance.parametricValues);
+        baseParts = parametricBoardsToMaterialParts(evaluated.boards);
+      } else {
+        baseParts = version?.materialParts ?? [];
+      }
+    } else if (parametricDefinition && canEvalParametric) {
+      const evaluated = evaluateParametricModel(parametricDefinition, instance.parametricValues);
+      baseParts = parametricBoardsToMaterialParts(evaluated.boards);
+    } else {
+      baseParts = version?.materialParts ?? [];
+    }
+
+    const additiveParametricParts: MaterialPart[] = [];
+    if (variantParametricDefinitions && canEvalParametric) {
+      for (const variant of activeVariants) {
+        if (variant.mode !== 'additive' || !isVariantParametric(variant)) continue;
+        const variantDef = variantParametricDefinitions[variant.id];
+        if (!variantDef) continue;
+        const evaluated = evaluateParametricModel(variantDef, instance.parametricValues);
+        for (const part of parametricBoardsToMaterialParts(evaluated.boards)) {
+          additiveParametricParts.push({
+            ...part,
+            id: `${variant.id}:${part.id}`,
+          });
+        }
+      }
+    }
+
+    parts = [
+      ...applyMaterialPartsDeltas(baseParts, activeVariants),
+      ...additiveParametricParts,
+    ];
   }
 
   let entries: ModelBudgetEntry[];

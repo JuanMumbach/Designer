@@ -283,6 +283,7 @@ export interface ObjectCategory {
   parentCategory?: ObjectCategory | null;
 }
 export interface ObjectProperties {
+  geometryType?: 'glb' | 'parametric';
   movingBehaviour?: 'counter' | 'cupboard' | 'free';
   height?: number;
   defaultVariants?: Record<string, string | null>;

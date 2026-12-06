@@ -181,6 +181,7 @@ export class WebCacheAssetStore implements AssetStore {
           const isModelOrFont =
             clean.endsWith('.glb') ||
             clean.endsWith('.gltf') ||
+            clean.endsWith('.json') ||
             clean.endsWith('.ttf') ||
             remoteUrl.startsWith('/');
           if (this.networkMonitor.isDeviceOnline() && !isModelOrFont) {
