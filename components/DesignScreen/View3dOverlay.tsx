@@ -37,7 +37,8 @@ interface View3dOverlayProps {
   room3dProps: Room3dProps;
   setRoom3d: React.Dispatch<React.SetStateAction<Room3dProps>>;
   onObjectAdded: (newObject: DesignObject) => void;
-  onObjectEdited: (id: string, updates: { name: string; position: [number, number, number]; rotation?: number; materialOverrides?: MaterialOverrides; dimensions?: [number, number, number]; selectedVariants?: Record<string, string | null> }) => void;
+  onObjectEdited: (id: string, updates: { name: string; position: [number, number, number]; rotation?: number; materialOverrides?: MaterialOverrides; dimensions?: [number, number, number]; selectedVariants?: Record<string, string | null>; parametricValues?: Record<string, number> }) => void;
+  onParametricPreview?: (id: string, parametricValues: Record<string, number> | undefined, dimensions: [number, number, number]) => void;
   onObjectDeleted: (id: string) => void;
   onObjectDuplicate?: (object: DesignObject) => void;
   movingObject?: DesignObject;
@@ -154,6 +155,7 @@ export default function View3dOverlay({
   setRoom3d,
   onObjectAdded,
   onObjectEdited,
+  onParametricPreview,
   onObjectDeleted,
   onObjectDuplicate,
   movingObject,
@@ -388,7 +390,7 @@ export default function View3dOverlay({
 
   const handleObjectEditAndClose = (
     id: string,
-    updates: { name: string; position: [number, number, number]; rotation?: number; materialOverrides?: MaterialOverrides; dimensions?: [number, number, number]; selectedVariants?: Record<string, string | null> }
+    updates: { name: string; position: [number, number, number]; rotation?: number; materialOverrides?: MaterialOverrides; dimensions?: [number, number, number]; selectedVariants?: Record<string, string | null>; parametricValues?: Record<string, number> }
   ) => {
     onObjectEdited(id, updates);
     closeEditMenu();
@@ -782,6 +784,7 @@ export default function View3dOverlay({
         object={selectedObjectState}
         onEditComplete={handleObjectEditAndClose}
         onDimensionPreview={handleDimensionPreview}
+        onParametricPreview={onParametricPreview}
         onDelete={handleObjectDeleteAndClose}
         onDuplicate={handleObjectDuplicateAndClose}
         onClose={closeEditMenu}
@@ -881,6 +884,7 @@ export default function View3dOverlay({
                 object={selectedObjectState}
                 onEditComplete={handleObjectEditAndClose}
                 onDimensionPreview={handleDimensionPreview}
+                onParametricPreview={onParametricPreview}
                 onDelete={handleObjectDeleteAndClose}
                 onDuplicate={handleObjectDuplicateAndClose}
                 onClose={closeEditMenu}

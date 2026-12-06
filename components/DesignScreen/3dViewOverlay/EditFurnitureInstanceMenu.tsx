@@ -10,11 +10,22 @@ import { COLORS, GLASS, RADII } from "@/constants/theme";
 import GlassSurface from "./GlassSurface";
 import {
   compareVariantGroups,
+  getActiveReplaceVariant,
   isHandleVariant,
   isHandleVariantGroup,
+  isVariantParametric,
   parseVariantProperties,
   resolveActiveVariants,
 } from "../../../services/variants";
+import { assetStore } from "../../../services/offline";
+import {
+  evaluateParametricModel,
+  ParametricModelDefinition,
+  ParametricVariable,
+  resolveGeometryType,
+  resolveParametricValues,
+} from "../../../services/parametricModel";
+import { loadParametricModelFromUri } from "../../../services/parametricLoader";
 
 const SIZE_STEP = 0.05;
 const MIN_SIZE = 0.05;
@@ -36,6 +47,7 @@ export default function EditFurnitureInstanceMenu({
   object,
   onEditComplete,
   onDimensionPreview,
+  onParametricPreview,
   onDelete,
   onDuplicate,
   onClose,
@@ -49,8 +61,9 @@ export default function EditFurnitureInstanceMenu({
   containerStyle,
 }: {
   object: DesignObject;
-  onEditComplete: (id: string, updates: { name: string; position: [number, number, number]; materialOverrides?: MaterialOverrides; dimensions?: [number, number, number]; backsplash?: import("../3dView/DesignObjects").CounterBacksplashConfig; selectedVariants?: Record<string, string | null> }) => void;
+  onEditComplete: (id: string, updates: { name: string; position: [number, number, number]; materialOverrides?: MaterialOverrides; dimensions?: [number, number, number]; backsplash?: import("../3dView/DesignObjects").CounterBacksplashConfig; selectedVariants?: Record<string, string | null>; parametricValues?: Record<string, number> }) => void;
   onDimensionPreview?: (id: string, dimensions: [number, number, number]) => void;
+  onParametricPreview?: (id: string, parametricValues: Record<string, number> | undefined, dimensions: [number, number, number]) => void;
   onDelete?: (id: string) => void;
   onDuplicate?: (object: DesignObject) => void;
   onClose?: () => void;
@@ -106,13 +119,169 @@ export default function EditFurnitureInstanceMenu({
   const [backsplashEnabled, setBacksplashEnabled] = useState(object.backsplash?.enabled ?? true);
   const [backsplashBottom, setBacksplashBottom] = useState(String(object.backsplash?.bottom ?? 0.90));
   const [backsplashHeight, setBacksplashHeight] = useState(String(object.backsplash?.height ?? 0.60));
+  const activeVariants = useMemo(
+    () =>
+      resolveActiveVariants(
+        object.variants ?? [],
+        object.objectProperties?.defaultVariants,
+        dirtyVariants,
+        defaultHandleType
+      ),
+    [object.variants, object.objectProperties?.defaultVariants, dirtyVariants, defaultHandleType]
+  );
+  const activeReplaceVariant = useMemo(
+    () => getActiveReplaceVariant(activeVariants),
+    [activeVariants]
+  );
+  const primaryModelUrl = activeReplaceVariant?.fileURL || object.modelUrl;
+  const isPrimaryParametric = useMemo(
+    () =>
+      resolveGeometryType(
+        activeReplaceVariant ? activeReplaceVariant.variantProperties : object.objectProperties,
+        primaryModelUrl
+      ) === 'parametric',
+    [activeReplaceVariant, primaryModelUrl, object.objectProperties]
+  );
+  const parametricAdditiveVariants = useMemo(
+    () => activeVariants.filter((v) => v.mode === 'additive' && isVariantParametric(v) && Boolean(v.fileURL)),
+    [activeVariants]
+  );
+  const hasAnyParametric = isPrimaryParametric || parametricAdditiveVariants.length > 0;
+
+  const [primaryParametricDef, setPrimaryParametricDef] = useState<ParametricModelDefinition | null>(null);
+  const [additiveParametricDefs, setAdditiveParametricDefs] = useState<Record<string, ParametricModelDefinition>>({});
+  const [parametricLoading, setParametricLoading] = useState(false);
+  const [parametricError, setParametricError] = useState<string | null>(null);
+  const [dirtyParametricDrafts, setDirtyParametricDrafts] = useState<Record<string, string>>({});
+  const originalParametricValuesRef = useRef<Record<string, number> | undefined>(
+    object.parametricValues ? { ...object.parametricValues } : undefined
+  );
+  const previewedParametricRef = useRef(false);
+  const onParametricPreviewRef = useRef(onParametricPreview);
+  onParametricPreviewRef.current = onParametricPreview;
+
   const originalDimensionsRef = useRef<[number, number, number]>([...object.dimensions]);
   const previewedDimensionsRef = useRef(false);
   const trackedObjectIdRef = useRef(object.id);
   const onDimensionPreviewRef = useRef(onDimensionPreview);
   onDimensionPreviewRef.current = onDimensionPreview;
 
+  useEffect(() => {
+    if (!isPrimaryParametric || !primaryModelUrl) {
+      setPrimaryParametricDef(null);
+      if (parametricAdditiveVariants.length === 0) {
+        setParametricLoading(false);
+        setParametricError(null);
+      }
+      return;
+    }
+    let active = true;
+    setParametricLoading(true);
+    setParametricError(null);
+    assetStore
+      .resolveAssetUri(primaryModelUrl)
+      .then((localUri) => loadParametricModelFromUri(localUri))
+      .then((def) => {
+        if (!active) return;
+        setPrimaryParametricDef(def);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setPrimaryParametricDef(null);
+        setParametricError(
+          err instanceof Error ? err.message : 'No se pudo cargar el modelo paramétrico.'
+        );
+      })
+      .finally(() => {
+        if (active) setParametricLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isPrimaryParametric, primaryModelUrl, object.id, parametricAdditiveVariants.length]);
+
+  useEffect(() => {
+    if (parametricAdditiveVariants.length === 0) {
+      setAdditiveParametricDefs({});
+      return;
+    }
+    let active = true;
+    setParametricLoading(true);
+    Promise.all(
+      parametricAdditiveVariants.map(async (v) => {
+        const localUri = await assetStore.resolveAssetUri(v.fileURL);
+        const def = await loadParametricModelFromUri(localUri);
+        return [v.id, def] as const;
+      })
+    )
+      .then((entries) => {
+        if (!active) return;
+        setAdditiveParametricDefs(Object.fromEntries(entries));
+      })
+      .catch((err) => {
+        if (!active) return;
+        setParametricError(
+          err instanceof Error ? err.message : 'No se pudo cargar una variante paramétrica.'
+        );
+      })
+      .finally(() => {
+        if (active) setParametricLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [parametricAdditiveVariants, object.id]);
+
+  const mergedParametricMeta = useMemo(() => {
+    const variables: ParametricVariable[] = [];
+    const seenKeys = new Set<string>();
+    const defs: ParametricModelDefinition[] = [];
+    if (isPrimaryParametric && primaryParametricDef) {
+      defs.push(primaryParametricDef);
+    }
+    for (const v of parametricAdditiveVariants) {
+      const def = additiveParametricDefs[v.id];
+      if (def) defs.push(def);
+    }
+    for (const def of defs) {
+      for (const variable of def.variables) {
+        if (seenKeys.has(variable.key)) continue;
+        seenKeys.add(variable.key);
+        variables.push(variable);
+      }
+    }
+    const units = defs[0]?.units ?? 'mm';
+    return { variables, units, defs };
+  }, [isPrimaryParametric, primaryParametricDef, parametricAdditiveVariants, additiveParametricDefs]);
+
+  useEffect(() => {
+    if (mergedParametricMeta.defs.length === 0) return;
+    const resolved: Record<string, number> = {};
+    for (const def of mergedParametricMeta.defs) {
+      Object.assign(resolved, resolveParametricValues(def, originalParametricValuesRef.current));
+    }
+    setDirtyParametricDrafts((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const v of mergedParametricMeta.variables) {
+        if (next[v.key] === undefined) {
+          next[v.key] = formatSize(resolved[v.key] ?? v.defaultValue);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [mergedParametricMeta]);
+
   const revertDimensionPreview = useCallback(() => {
+    if (previewedParametricRef.current) {
+      previewedParametricRef.current = false;
+      onParametricPreviewRef.current?.(
+        trackedObjectIdRef.current,
+        originalParametricValuesRef.current ? { ...originalParametricValuesRef.current } : undefined,
+        [...originalDimensionsRef.current]
+      );
+    }
     if (!previewedDimensionsRef.current) return;
     const preview = onDimensionPreviewRef.current;
     previewedDimensionsRef.current = false;
@@ -129,16 +298,111 @@ export default function EditFurnitureInstanceMenu({
     revertDimensionPreview();
     trackedObjectIdRef.current = object.id;
     originalDimensionsRef.current = [...object.dimensions];
+    originalParametricValuesRef.current = object.parametricValues ? { ...object.parametricValues } : undefined;
     setSizeWidth(formatSize(object.dimensions[0]));
     setSizeHeight(formatSize(object.dimensions[1]));
     setSizeDepth(formatSize(object.dimensions[2]));
-  }, [object.id, object.dimensions, revertDimensionPreview]);
+  }, [object.id, object.dimensions, object.parametricValues, revertDimensionPreview]);
 
   const sizeWidthValue = parseSize(sizeWidth);
   const sizeHeightValue = parseSize(sizeHeight);
   const sizeDepthValue = parseSize(sizeDepth);
   const sizeValues: [number, number, number] = [sizeWidthValue, sizeHeightValue, sizeDepthValue];
   const isSizeValid = sizeValues.every(value => Number.isFinite(value) && value > 0);
+
+  const parametricAnalysis = useMemo(() => {
+    if (!hasAnyParametric || mergedParametricMeta.defs.length === 0) return null;
+    const values: Record<string, number> = {};
+    const errors: Record<string, string> = {};
+    for (const v of mergedParametricMeta.variables) {
+      const raw = dirtyParametricDrafts[v.key] ?? String(v.defaultValue);
+      const parsed = parseSize(raw);
+      if (!Number.isFinite(parsed)) {
+        errors[v.key] = 'Ingresá un número válido.';
+        continue;
+      }
+      if (v.min !== undefined && parsed < v.min) {
+        errors[v.key] = `Mínimo ${v.min} ${mergedParametricMeta.units}`;
+        continue;
+      }
+      if (v.max !== undefined && parsed > v.max) {
+        errors[v.key] = `Máximo ${v.max} ${mergedParametricMeta.units}`;
+        continue;
+      }
+      values[v.key] = parsed;
+    }
+    const valid = Object.keys(errors).length === 0;
+    const evaluated =
+      valid && isPrimaryParametric && primaryParametricDef
+        ? evaluateParametricModel(primaryParametricDef, values)
+        : null;
+    return { valid, values, errors, evaluated };
+  }, [hasAnyParametric, mergedParametricMeta, dirtyParametricDrafts, isPrimaryParametric, primaryParametricDef]);
+
+  const isParametricSaveReady =
+    !hasAnyParametric ||
+    (mergedParametricMeta.defs.length > 0 &&
+      (!isPrimaryParametric || !!primaryParametricDef) &&
+      !!parametricAnalysis?.valid &&
+      !parametricLoading);
+
+  useEffect(() => {
+    if (!hasAnyParametric || !parametricAnalysis?.valid) return;
+    if (isPrimaryParametric && !parametricAnalysis.evaluated) return;
+    const preview = onParametricPreviewRef.current;
+    if (!preview) return;
+    const nextDims: [number, number, number] =
+      isPrimaryParametric && parametricAnalysis.evaluated
+        ? parametricAnalysis.evaluated.dimensionsMeters
+        : isSizeValid
+          ? [sizeWidthValue, sizeHeightValue, sizeDepthValue]
+          : [...object.dimensions];
+    const nextVals = parametricAnalysis.values;
+    const currentVals = object.parametricValues ?? {};
+    const valsEqual =
+      Object.keys(nextVals).length === Object.keys(currentVals).length &&
+      Object.keys(nextVals).every((k) => nextVals[k] === currentVals[k]);
+    const dimsEqual =
+      nextDims[0] === object.dimensions[0] &&
+      nextDims[1] === object.dimensions[1] &&
+      nextDims[2] === object.dimensions[2];
+    if (valsEqual && dimsEqual) return;
+    previewedParametricRef.current = true;
+    preview(object.id, nextVals, nextDims);
+  }, [
+    hasAnyParametric,
+    isPrimaryParametric,
+    isSizeValid,
+    sizeWidthValue,
+    sizeHeightValue,
+    sizeDepthValue,
+    parametricAnalysis,
+    object.id,
+    object.parametricValues,
+    object.dimensions,
+  ]);
+
+  useEffect(() => {
+    if (isPrimaryParametric) return;
+    const preview = onDimensionPreviewRef.current;
+    if (!preview || !isSizeValid) return;
+    if (
+      sizeWidthValue === object.dimensions[0] &&
+      sizeHeightValue === object.dimensions[1] &&
+      sizeDepthValue === object.dimensions[2]
+    ) return;
+    previewedDimensionsRef.current = true;
+    preview(object.id, [sizeWidthValue, sizeHeightValue, sizeDepthValue]);
+  }, [
+    isPrimaryParametric,
+    isSizeValid,
+    object.id,
+    object.dimensions,
+    sizeWidthValue,
+    sizeHeightValue,
+    sizeDepthValue,
+  ]);
+
 
   const sizeFields: {
     key: string;
@@ -151,25 +415,24 @@ export default function EditFurnitureInstanceMenu({
     { key: "depth", label: "D", value: sizeDepth, setValue: setSizeDepth },
   ];
 
-  useEffect(() => {
-    const preview = onDimensionPreviewRef.current;
-    if (!preview || !isSizeValid) return;
-    if (
-      sizeWidthValue === object.dimensions[0] &&
-      sizeHeightValue === object.dimensions[1] &&
-      sizeDepthValue === object.dimensions[2]
-    ) return;
-    previewedDimensionsRef.current = true;
-    preview(object.id, [sizeWidthValue, sizeHeightValue, sizeDepthValue]);
-  }, [
-    isSizeValid,
-    object.id,
-    object.dimensions,
-    sizeWidthValue,
-    sizeHeightValue,
-    sizeDepthValue,
-  ]);
+  const stepParametricVar = (variable: ParametricVariable, delta: number) => {
+    const step = variable.step && variable.step > 0 ? variable.step : 1;
+    const raw = dirtyParametricDrafts[variable.key] ?? String(variable.defaultValue);
+    const current = Number.isFinite(parseSize(raw)) ? parseSize(raw) : variable.defaultValue;
+    let next = Math.round((current + delta * step) * 1000) / 1000;
+    if (variable.min !== undefined) next = Math.max(variable.min, next);
+    if (variable.max !== undefined) next = Math.min(variable.max, next);
+    setDirtyParametricDrafts((prev) => ({ ...prev, [variable.key]: formatSize(next) }));
+  };
 
+  const resetParametricVars = () => {
+    if (mergedParametricMeta.variables.length === 0) return;
+    const defaults: Record<string, string> = {};
+    for (const v of mergedParametricMeta.variables) {
+      defaults[v.key] = formatSize(v.defaultValue);
+    }
+    setDirtyParametricDrafts(defaults);
+  };
 
   const slotTypeRows: ObjectMaterialType[] = slotTypesByModel[`${object.modelId}:${object.version}`] ?? [];
 
@@ -197,9 +460,16 @@ export default function EditFurnitureInstanceMenu({
     });
   };
 
+  const canSave = (isPrimaryParametric ? true : isSizeValid) && isParametricSaveReady;
+
   const handleSave = () => {
-    if (!isSizeValid) return;
+    if (!canSave) return;
     previewedDimensionsRef.current = false;
+    previewedParametricRef.current = false;
+    const nextDimensions =
+      isPrimaryParametric && parametricAnalysis?.evaluated
+        ? parametricAnalysis.evaluated.dimensionsMeters
+        : [sizeWidthValue, sizeHeightValue, sizeDepthValue] as [number, number, number];
     onEditComplete(object.id, {
       name: name,
       position: [
@@ -208,7 +478,10 @@ export default function EditFurnitureInstanceMenu({
         parseFloat(positionZ) || 0,
       ],
       materialOverrides: dirtyOverrides,
-      dimensions: [sizeWidthValue, sizeHeightValue, sizeDepthValue],
+      dimensions: nextDimensions,
+      ...(hasAnyParametric && parametricAnalysis?.valid
+        ? { parametricValues: parametricAnalysis.values }
+        : {}),
       selectedVariants: dirtyVariants,
       backsplash: isCounter
         ? {
@@ -526,45 +799,112 @@ export default function EditFurnitureInstanceMenu({
               </View>
             </View>
 
-            <Text style={styles.sectionTitle}>Size (m)</Text>
-            <View style={styles.coordsRow}>
-              {sizeFields.map(field => (
-                <View key={field.key} style={styles.coordCol}>
-                  <View style={styles.coordHeader}>
-                    <View style={[styles.axisBadge, styles.sizeBadge]}>
-                      <Text style={styles.axisBadgeText}>{field.label}</Text>
+            {!isPrimaryParametric && (
+              <>
+                <Text style={styles.sectionTitle}>Size (m)</Text>
+                <View style={styles.coordsRow}>
+                  {sizeFields.map(field => (
+                    <View key={field.key} style={styles.coordCol}>
+                      <View style={styles.coordHeader}>
+                        <View style={[styles.axisBadge, styles.sizeBadge]}>
+                          <Text style={styles.axisBadgeText}>{field.label}</Text>
+                        </View>
+                        <View style={styles.stepperWrap}>
+                          <Pressable
+                            style={({ pressed }) => [styles.stepperBtn, pressed && styles.stepperBtnPressed]}
+                            onPress={() => stepSize(field.setValue, -SIZE_STEP)}
+                            accessibilityLabel={`Decrease module ${field.key}`}
+                            hitSlop={4}
+                          >
+                            <Text style={styles.stepperText}>−</Text>
+                          </Pressable>
+                          <Pressable
+                            style={({ pressed }) => [styles.stepperBtn, pressed && styles.stepperBtnPressed]}
+                            onPress={() => stepSize(field.setValue, SIZE_STEP)}
+                            accessibilityLabel={`Increase module ${field.key}`}
+                            hitSlop={4}
+                          >
+                            <Text style={styles.stepperText}>+</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                      <TextInput
+                        style={styles.coordInput}
+                        onChangeText={field.setValue}
+                        value={field.value}
+                        accessibilityLabel={`Module ${field.key} in meters`}
+                        keyboardType="numeric"
+                      />
                     </View>
-                    <View style={styles.stepperWrap}>
-                      <Pressable
-                        style={({ pressed }) => [styles.stepperBtn, pressed && styles.stepperBtnPressed]}
-                        onPress={() => stepSize(field.setValue, -SIZE_STEP)}
-                        accessibilityLabel={`Decrease module ${field.key}`}
-                        hitSlop={4}
-                      >
-                        <Text style={styles.stepperText}>−</Text>
-                      </Pressable>
-                      <Pressable
-                        style={({ pressed }) => [styles.stepperBtn, pressed && styles.stepperBtnPressed]}
-                        onPress={() => stepSize(field.setValue, SIZE_STEP)}
-                        accessibilityLabel={`Increase module ${field.key}`}
-                        hitSlop={4}
-                      >
-                        <Text style={styles.stepperText}>+</Text>
-                      </Pressable>
-                    </View>
-                  </View>
-                  <TextInput
-                    style={styles.coordInput}
-                    onChangeText={field.setValue}
-                    value={field.value}
-                    accessibilityLabel={`Module ${field.key} in meters`}
-                    keyboardType="numeric"
-                  />
+                  ))}
                 </View>
-              ))}
-            </View>
-            {!isSizeValid && (
-              <Text style={styles.sizeError}>Enter a width, height and depth greater than zero.</Text>
+                {!isSizeValid && (
+                  <Text style={styles.sizeError}>Enter a width, height and depth greater than zero.</Text>
+                )}
+              </>
+            )}
+            {hasAnyParametric && (
+              <View style={styles.parametricSection}>
+                <View style={styles.parametricHeaderRow}>
+                  <Text style={styles.sectionTitle}>
+                    Parámetros ({mergedParametricMeta.units})
+                  </Text>
+                  {mergedParametricMeta.variables.length > 0 && (
+                    <Pressable style={styles.parametricResetBtn} onPress={resetParametricVars}>
+                      <Text style={styles.parametricResetText}>Restablecer</Text>
+                    </Pressable>
+                  )}
+                </View>
+                {parametricLoading && (
+                  <Text style={styles.discoveringText}>Cargando parámetros...</Text>
+                )}
+                {parametricError && (
+                  <Text style={styles.sizeError}>{parametricError}</Text>
+                )}
+                {mergedParametricMeta.variables.map((v) => {
+                  const err = parametricAnalysis?.errors[v.key];
+                  return (
+                    <View key={v.key} style={styles.parametricVarCard}>
+                      <View style={styles.parametricVarTop}>
+                        <View style={styles.parametricVarLabels}>
+                          <Text style={styles.parametricVarTitle}>{v.label || v.key}</Text>
+                          <Text style={styles.parametricVarBounds}>
+                            {v.min ?? '−∞'} .. {v.max ?? '+∞'} {mergedParametricMeta.units}
+                          </Text>
+                        </View>
+                        <View style={styles.stepperWrap}>
+                          <Pressable
+                            style={({ pressed }) => [styles.stepperBtn, pressed && styles.stepperBtnPressed]}
+                            onPress={() => stepParametricVar(v, -1)}
+                          >
+                            <Text style={styles.stepperText}>−</Text>
+                          </Pressable>
+                          <TextInput
+                            style={[styles.parametricVarInput, err && styles.parametricVarInputError]}
+                            value={dirtyParametricDrafts[v.key] ?? String(v.defaultValue)}
+                            onChangeText={(txt) =>
+                              setDirtyParametricDrafts((prev) => ({ ...prev, [v.key]: txt }))
+                            }
+                            keyboardType="decimal-pad"
+                          />
+                          <Pressable
+                            style={({ pressed }) => [styles.stepperBtn, pressed && styles.stepperBtnPressed]}
+                            onPress={() => stepParametricVar(v, 1)}
+                          >
+                            <Text style={styles.stepperText}>+</Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                      {err && <Text style={styles.sizeError}>{err}</Text>}
+                    </View>
+                  );
+                })}
+                {parametricAnalysis?.evaluated && (
+                  <Text style={styles.parametricCalculatedDims}>
+                    Medidas: {parametricAnalysis.evaluated.dimensionsMeters[0].toFixed(2)} × {parametricAnalysis.evaluated.dimensionsMeters[1].toFixed(2)} × {parametricAnalysis.evaluated.dimensionsMeters[2].toFixed(2)} m
+                  </Text>
+                )}
+              </View>
             )}
             {isCounter && (
               <View style={styles.backsplashCard}>
@@ -847,11 +1187,11 @@ export default function EditFurnitureInstanceMenu({
             styles.footerButton,
             styles.saveButton,
             isCompactFooter && styles.footerButtonCompact,
-            !isSizeValid && styles.saveButtonDisabled,
-            pressed && isSizeValid && styles.saveButtonPressed,
+            !canSave && styles.saveButtonDisabled,
+            pressed && canSave && styles.saveButtonPressed,
           ]}
           onPress={handleSave}
-          disabled={!isSizeValid}
+          disabled={!canSave}
           accessibilityRole="button"
           accessibilityLabel="Save Changes"
         >
@@ -1424,5 +1764,74 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
     color: GLASS.text,
+  },
+  parametricSection: {
+    gap: 8,
+    marginBottom: 8,
+  },
+  parametricHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  parametricResetBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: RADII.sm,
+    backgroundColor: GLASS.bgInput,
+    borderWidth: 1,
+    borderColor: GLASS.border,
+  },
+  parametricResetText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: GLASS.text,
+  },
+  parametricVarCard: {
+    backgroundColor: GLASS.bgInput,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    borderColor: GLASS.border,
+    padding: 8,
+    gap: 4,
+  },
+  parametricVarTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  parametricVarLabels: {
+    flex: 1,
+    minWidth: 0,
+  },
+  parametricVarTitle: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: GLASS.text,
+  },
+  parametricVarBounds: {
+    fontSize: 11,
+    color: GLASS.textMuted,
+  },
+  parametricVarInput: {
+    width: 68,
+    height: 30,
+    borderRadius: RADII.sm,
+    borderWidth: 1,
+    borderColor: GLASS.border,
+    backgroundColor: GLASS.bgStrong,
+    textAlign: 'center',
+    fontSize: 13,
+    color: GLASS.text,
+    paddingHorizontal: 4,
+  },
+  parametricVarInputError: {
+    borderColor: COLORS.dangerStrong,
+  },
+  parametricCalculatedDims: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: GLASS.textMuted,
   },
 });

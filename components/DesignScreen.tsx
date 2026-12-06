@@ -31,12 +31,18 @@ import { Room3dProps } from "./DesignScreen/3dView/Room3d";
 import { ActiveMeasurementEdit, MeasurementSide } from "./DesignScreen/3dViewOverlay/EditMeasurementModal";
 import { emptyBudgetSettings, ModelBudgetEntry } from '../services/budget';
 import { MaterialPart } from '../services/materialParts';
+import { evaluateParametricModel, resolveGeometryType, resolveParametricValues } from '../services/parametricModel';
+import { loadParametricModelFromUri } from '../services/parametricLoader';
 import {
+  getActiveReplaceVariant,
   getHandleGroupVariantMap,
   isHandleVariant,
   isHandleVariantGroup,
+  isVariantParametric,
   parseVariantProperties,
+  resolveActiveVariants,
   resolveHandleKeyForVariantGroup,
+  resolveVariantMeshes,
   resolveVariantSelectionForHandleKey,
 } from '../services/variants';
 
@@ -91,10 +97,13 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
         const nextVariants = template.variants ?? obj.variants;
         const nextDefaultVariants =
           template.objectProperties?.defaultVariants ?? obj.objectProperties?.defaultVariants;
+        const nextGeometryType =
+          template.objectProperties?.geometryType ?? obj.objectProperties?.geometryType;
         if (
           nextModelUrl === obj.modelUrl &&
           nextVariants === obj.variants &&
-          nextDefaultVariants === obj.objectProperties?.defaultVariants
+          nextDefaultVariants === obj.objectProperties?.defaultVariants &&
+          nextGeometryType === obj.objectProperties?.geometryType
         ) {
           return obj;
         }
@@ -104,8 +113,12 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
           modelUrl: nextModelUrl,
           variants: nextVariants,
           objectProperties:
-            nextDefaultVariants !== undefined
-              ? { ...(obj.objectProperties ?? {}), defaultVariants: nextDefaultVariants }
+            nextDefaultVariants !== undefined || nextGeometryType !== undefined
+              ? {
+                  ...(obj.objectProperties ?? {}),
+                  ...(nextDefaultVariants !== undefined ? { defaultVariants: nextDefaultVariants } : {}),
+                  ...(nextGeometryType !== undefined ? { geometryType: nextGeometryType } : {}),
+                }
               : obj.objectProperties,
         };
       });
@@ -295,36 +308,91 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
         };
       };
 
+      const sanitizeParametricInstance = async (target: DesignObject): Promise<DesignObject> => {
+        const activeVars = resolveActiveVariants(
+          target.variants ?? [],
+          target.objectProperties?.defaultVariants,
+          target.selectedVariants,
+          loadedDefaultHandle
+        );
+        const replaceVar = getActiveReplaceVariant(activeVars);
+        const { primaryModelUrl, additiveMeshes } = resolveVariantMeshes(target.modelUrl, activeVars);
+        const isPrimaryParametric =
+          Boolean(primaryModelUrl) &&
+          resolveGeometryType(
+            replaceVar ? replaceVar.variantProperties : target.objectProperties,
+            primaryModelUrl
+          ) === 'parametric';
+        const parametricAdditives = additiveMeshes.filter((v) => isVariantParametric(v));
+        if (!isPrimaryParametric && parametricAdditives.length === 0) {
+          return target;
+        }
+        try {
+          let resolvedValues: Record<string, number> = { ...(target.parametricValues ?? {}) };
+          let nextDimensions = target.dimensions;
+
+          for (const addVar of parametricAdditives) {
+            try {
+              const localUri = await assetStore.resolveAssetUri(addVar.fileURL);
+              const def = await loadParametricModelFromUri(localUri);
+              resolvedValues = { ...resolveParametricValues(def, target.parametricValues), ...resolvedValues };
+            } catch {}
+          }
+
+          if (isPrimaryParametric) {
+            const localUri = await assetStore.resolveAssetUri(primaryModelUrl);
+            const def = await loadParametricModelFromUri(localUri);
+            const evaluated = evaluateParametricModel(def, target.parametricValues);
+            resolvedValues = { ...resolvedValues, ...evaluated.resolvedValues };
+            nextDimensions = evaluated.dimensionsMeters;
+          }
+
+          return {
+            ...target,
+            parametricValues: resolvedValues,
+            dimensions: nextDimensions,
+          };
+        } catch {
+          return target;
+        }
+      };
+
       const template =
         objectTemplates.find(t => t.id === obj.modelId && t.version === obj.version) ??
         objectTemplates.find(t => t.id === obj.modelId);
       if (template?.variants) {
-        const mergedProps = template.objectProperties?.defaultVariants
-          ? { ...(obj.objectProperties ?? {}), defaultVariants: template.objectProperties.defaultVariants }
-          : obj.objectProperties;
-        return stripSeededHandleDefaults(
-          { ...obj, variants: template.variants, objectProperties: mergedProps },
+        const mergedProps = {
+          ...(obj.objectProperties ?? {}),
+          ...(template.objectProperties?.geometryType ? { geometryType: template.objectProperties.geometryType } : {}),
+          ...(template.objectProperties?.defaultVariants ? { defaultVariants: template.objectProperties.defaultVariants } : {}),
+        };
+        const nextObj = stripSeededHandleDefaults(
+          { ...obj, variants: template.variants, objectProperties: Object.keys(mergedProps).length > 0 ? mergedProps : obj.objectProperties },
           template.variants,
           mergedProps?.defaultVariants
         );
+        return sanitizeParametricInstance(nextObj);
       }
       try {
         const v = await getObjectVersionOfflineFirst(obj.modelId, obj.version);
         const parsedProps = parseObjectProperties(v?.objectProperties);
-        const mergedProps = parsedProps?.defaultVariants
-          ? { ...(obj.objectProperties ?? {}), defaultVariants: parsedProps.defaultVariants }
-          : obj.objectProperties;
+        const mergedProps = {
+          ...(obj.objectProperties ?? {}),
+          ...(parsedProps?.geometryType ? { geometryType: parsedProps.geometryType } : {}),
+          ...(parsedProps?.defaultVariants ? { defaultVariants: parsedProps.defaultVariants } : {}),
+        };
         if (v?.variants) {
-          return stripSeededHandleDefaults(
-            { ...obj, variants: v.variants, objectProperties: mergedProps },
+          const nextObj = stripSeededHandleDefaults(
+            { ...obj, variants: v.variants, objectProperties: Object.keys(mergedProps).length > 0 ? mergedProps : obj.objectProperties },
             v.variants,
             mergedProps?.defaultVariants
           );
+          return sanitizeParametricInstance(nextObj);
         }
       } catch {
         // preserve as-is
       }
-      return obj;
+      return sanitizeParametricInstance(obj);
     }));
     setDesignObjects(enrichedObjects);
     setGlobalMaterials(loadedGlobalMaterials ?? {});
@@ -754,7 +822,7 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
     setMovingObject(newObject);
   };
 
-  const handleObjectEdited = (id: string, updates: { name: string, position: [number, number, number], rotation?: number, materialOverrides?: MaterialOverrides, hidden?: boolean, dimensions?: [number, number, number], selectedVariants?: Record<string, string | null> }) => {
+  const handleObjectEdited = (id: string, updates: { name: string, position: [number, number, number], rotation?: number, materialOverrides?: MaterialOverrides, hidden?: boolean, dimensions?: [number, number, number], selectedVariants?: Record<string, string | null>, parametricValues?: Record<string, number> }) => {
     setDesignObjects(prev => prev.map(obj =>
       obj.id === id ? {
         ...obj,
@@ -765,6 +833,7 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
         ...(updates.hidden !== undefined && { hidden: updates.hidden }),
         ...(updates.dimensions !== undefined && { dimensions: updates.dimensions }),
         ...(updates.selectedVariants !== undefined && { selectedVariants: updates.selectedVariants }),
+        ...(updates.parametricValues !== undefined && { parametricValues: updates.parametricValues }),
       } : obj
     ));
     setMovingObject(prev => prev && prev.id === id ? {
@@ -776,7 +845,19 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
       ...(updates.hidden !== undefined && { hidden: updates.hidden }),
       ...(updates.dimensions !== undefined && { dimensions: updates.dimensions }),
       ...(updates.selectedVariants !== undefined && { selectedVariants: updates.selectedVariants }),
+      ...(updates.parametricValues !== undefined && { parametricValues: updates.parametricValues }),
     } : prev);
+  };
+
+  const handleParametricPreview = (
+    id: string,
+    parametricValues: Record<string, number> | undefined,
+    dimensions: [number, number, number]
+  ) => {
+    setDesignObjects(prev => prev.map(obj =>
+      obj.id === id ? { ...obj, parametricValues, dimensions } : obj
+    ));
+    setMovingObject(prev => prev && prev.id === id ? { ...prev, parametricValues, dimensions } : prev);
   };
 
   const handleObjectDeleted = (id: string) => {
@@ -931,6 +1012,7 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
         designObjects={designObjects}
         onObjectAdded={handleObjectAdded}
         onObjectEdited={handleObjectEdited}
+        onParametricPreview={handleParametricPreview}
         onObjectDeleted={handleObjectDeleted}
         onObjectDuplicate={handleObjectDuplicate}
         movingObject={movingObject}

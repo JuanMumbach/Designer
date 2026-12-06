@@ -17,13 +17,17 @@ import { calculateDesignBudget, formatBudgetAmount, ModelBudgetEntry, resolveBud
 import { calculatePartsBudget, formatArea, MaterialPart } from '../../services/materialParts';
 import { useCurrentProject } from '../../services/currentProject';
 import { designMaterialsConfig, normalizeTypeName } from '../../services/designMaterialDefaults';
-import { resolveEffectiveModuleInventory } from '../../services/variants';
+import { isVariantParametric, resolveEffectiveModuleInventory } from '../../services/variants';
+import { ParametricModelDefinition, resolveGeometryType } from '../../services/parametricModel';
+import { loadParametricModelFromUri } from '../../services/parametricLoader';
 
 interface Catalog {
   scope: string;
   materials: MaterialMeta[];
   versions: Record<string, ObjectVersion>;
   slots: Record<string, ObjectMaterialType[]>;
+  parametricDefs?: Record<string, ParametricModelDefinition | null>;
+  variantParametricDefs?: Record<string, Record<string, ParametricModelDefinition | null>>;
 }
 
 interface BudgetEdit {
@@ -108,9 +112,37 @@ export default function BudgetScreen() {
           getObjectVersionOfflineFirst(id, version),
           getModelMaterialTypesOfflineFirst(id, version),
         ]);
-        return { key, data, slots };
+        let parametricDef: ParametricModelDefinition | null = null;
+        if (
+          data?.fileURL &&
+          typeof resolveGeometryType === 'function' &&
+          typeof loadParametricModelFromUri === 'function' &&
+          resolveGeometryType(data.objectProperties, data.fileURL) === 'parametric'
+        ) {
+          parametricDef = await loadParametricModelFromUri(data.fileURL).catch(() => null);
+        }
+        const variantParametricDefs: Record<string, ParametricModelDefinition | null> = {};
+        if (typeof loadParametricModelFromUri === 'function' && data?.variants?.length) {
+          await Promise.all(
+            data.variants
+              .filter((v) => isVariantParametric(v) && Boolean(v.fileURL))
+              .map(async (v) => {
+                variantParametricDefs[v.id] = await loadParametricModelFromUri(v.fileURL).catch(() => null);
+              })
+          );
+        }
+        return { key, data, slots, parametricDef, variantParametricDefs };
       }));
-      if (active) setCatalog({ scope, materials, versions: Object.fromEntries(models.map((model) => [model.key, model.data])), slots: Object.fromEntries(models.map((model) => [model.key, model.slots])) });
+      if (active) {
+        setCatalog({
+          scope,
+          materials,
+          versions: Object.fromEntries(models.map((model) => [model.key, model.data])),
+          slots: Object.fromEntries(models.map((model) => [model.key, model.slots])),
+          parametricDefs: Object.fromEntries(models.map((model) => [model.key, model.parametricDef])),
+          variantParametricDefs: Object.fromEntries(models.map((model) => [model.key, model.variantParametricDefs])),
+        });
+      }
     })().catch(() => { if (active) setError('No se pudieron cargar los precios. Verificá la conexión y que la API esté actualizada.'); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
@@ -123,7 +155,9 @@ export default function BudgetScreen() {
     const effective = resolveEffectiveModuleInventory(
       current?.versions[key],
       object,
-      designSnapshot?.defaultHandleType
+      designSnapshot?.defaultHandleType,
+      current?.parametricDefs?.[key],
+      current?.variantParametricDefs?.[key]
     );
     const entries = effective.entries;
     const parts = effective.parts;
