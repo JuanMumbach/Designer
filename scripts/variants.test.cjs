@@ -23,11 +23,16 @@ function loadTypeScript(relativePath, imports = {}) {
   return loaded.exports;
 }
 
+const exprEngine = loadTypeScript('services/parametricExpression.ts');
+const parametricModel = loadTypeScript('services/parametricModel.ts', {
+  './parametricExpression': exprEngine,
+});
 const budget = loadTypeScript('services/budget.ts');
 const materialParts = loadTypeScript('services/materialParts.ts', { './budget': budget });
 const variants = loadTypeScript('services/variants.ts', {
   './budget': budget,
   './materialParts': materialParts,
+  './parametricModel': parametricModel,
 });
 
 console.log('Testing Variant Properties serialization & parsing...');
@@ -628,5 +633,172 @@ for (const [grp, grpVariants] of tallGroupMap.entries()) {
 }
 assert.equal(nextTallSelected['handles-top'], 'tall-top-gold');
 assert.equal(nextTallSelected['handles-bottom'], 'tall-bot-black');
+
+console.log('Testing Parametric Variant Properties & Inventory Resolution...');
+const paramVarSerialized = variants.serializeVariantProperties({
+  group: 'doors',
+  label: 'Puertas',
+  allowNone: true,
+  geometryType: 'parametric',
+});
+assert.ok(paramVarSerialized.includes('geometryType:parametric'));
+const paramVarParsed = variants.parseVariantProperties(paramVarSerialized);
+assert.equal(paramVarParsed.geometryType, 'parametric');
+
+const baseParamDef = parametricModel.createDefaultParametricDefinition();
+const replaceParamDef = {
+  schemaVersion: 1,
+  units: 'mm',
+  variables: [
+    { key: 'width', label: 'Ancho', defaultValue: 600, min: 300, max: 1200, step: 10 },
+    { key: 'height', label: 'Alto', defaultValue: 850, min: 400, max: 1200, step: 10 },
+    { key: 'depth', label: 'Profundidad', defaultValue: 580, min: 300, max: 800, step: 10 },
+    { key: 'thickness', label: 'Espesor', defaultValue: 18, min: 12, max: 30, step: 1 },
+  ],
+  boards: [
+    {
+      id: 'replaced_door',
+      name: 'Puerta reemplazo',
+      position: { x: 0, y: 0, z: 'depth' },
+      size: { width: 'width', height: 'height', depth: 'thickness' },
+      materialSlot: 1,
+      grain: 'vertical',
+      includeInCutList: true,
+    },
+  ],
+};
+const additiveShelfDef = {
+  schemaVersion: 1,
+  units: 'mm',
+  variables: [
+    { key: 'width', label: 'Ancho', defaultValue: 600, min: 300, max: 1200, step: 10 },
+    { key: 'thickness', label: 'Espesor', defaultValue: 18, min: 12, max: 30, step: 1 },
+    { key: 'depth', label: 'Profundidad', defaultValue: 580, min: 300, max: 800, step: 10 },
+  ],
+  boards: [
+    {
+      id: 'extra_shelf_board',
+      name: 'Estante adicional paramétrico',
+      position: { x: 'thickness', y: 200, z: 'thickness' },
+      size: { width: 'width - 2 * thickness', height: 'thickness', depth: 'depth - thickness' },
+      materialSlot: 0,
+      grain: 'horizontal',
+      includeInCutList: true,
+    },
+  ],
+};
+
+const parametricReplaceVariant = {
+  id: 'var-param-replace',
+  objectId: 'mod-p',
+  version: 1,
+  name: 'Frente Paramétrico',
+  mode: 'replace',
+  fileURL: 'https://storage/front-param.json',
+  variantProperties: paramVarSerialized,
+};
+const glbReplaceVariant = {
+  id: 'var-glb-replace',
+  objectId: 'mod-p',
+  version: 1,
+  name: 'Frente GLB',
+  mode: 'replace',
+  fileURL: 'https://storage/front.glb',
+  variantProperties: 'group:doors;label:Puertas',
+};
+const parametricAdditiveVariant = {
+  id: 'var-param-add',
+  objectId: 'mod-p',
+  version: 1,
+  name: 'Estante Paramétrico',
+  mode: 'additive',
+  fileURL: 'https://storage/shelf-param.json',
+  variantProperties: 'group:shelves;geometryType:parametric',
+  materialPartsDelta: {
+    remove: ['shelf'],
+  },
+};
+
+assert.equal(variants.isVariantParametric(parametricReplaceVariant), true);
+assert.equal(variants.isVariantParametric(glbReplaceVariant), false);
+assert.equal(variants.isVariantParametric(parametricAdditiveVariant), true);
+
+const variantDefsMap = {
+  'var-param-replace': replaceParamDef,
+  'var-param-add': additiveShelfDef,
+};
+
+const paramVersion = {
+  objectId: 'mod-p',
+  version: 1,
+  fileURL: 'https://storage/base.json',
+  materialParts: [
+    { id: 'glb-fallback-part', name: 'Fallback GLB', materialSlot: 0, widthMm: 500, heightMm: 500, quantity: 1 },
+  ],
+  budgetEntries: [],
+  variants: [parametricReplaceVariant, glbReplaceVariant, parametricAdditiveVariant],
+};
+
+// 1. Parametric base + parametric replace + parametricValues
+const invParamReplace = variants.resolveEffectiveModuleInventory(
+  paramVersion,
+  {
+    selectedVariants: { doors: 'var-param-replace', shelves: null },
+    parametricValues: { width: 800, height: 900, depth: 600, thickness: 18 },
+  },
+  null,
+  baseParamDef,
+  variantDefsMap
+);
+assert.equal(invParamReplace.parts.length, 1);
+assert.equal(invParamReplace.parts[0].id, 'replaced_door');
+assert.equal(invParamReplace.parts[0].widthMm, 900);
+assert.equal(invParamReplace.parts[0].heightMm, 800);
+
+// 2. Parametric base + GLB replace falls back to version.materialParts instead of base parametric boards
+const invGlbReplace = variants.resolveEffectiveModuleInventory(
+  paramVersion,
+  {
+    selectedVariants: { doors: 'var-glb-replace', shelves: null },
+    parametricValues: { width: 800, height: 900, depth: 600, thickness: 18 },
+  },
+  null,
+  baseParamDef,
+  variantDefsMap
+);
+assert.equal(invGlbReplace.parts.length, 1);
+assert.equal(invGlbReplace.parts[0].id, 'glb-fallback-part');
+
+// 3. Parametric base + parametric additive (removes base 'shelf', adds dynamic 'var-param-add:extra_shelf_board')
+const invParamAdditive = variants.resolveEffectiveModuleInventory(
+  paramVersion,
+  {
+    selectedVariants: { doors: null, shelves: 'var-param-add' },
+    parametricValues: { width: 800, height: 850, depth: 580, thickness: 18 },
+  },
+  null,
+  baseParamDef,
+  variantDefsMap
+);
+assert.ok(!invParamAdditive.parts.some((p) => p.id === 'shelf'));
+const addedShelfPart = invParamAdditive.parts.find((p) => p.id === 'var-param-add:extra_shelf_board');
+assert.ok(addedShelfPart);
+assert.equal(addedShelfPart.widthMm, 764);
+assert.equal(addedShelfPart.heightMm, 562);
+
+// 4. GLB base + parametric replace
+const invGlbBaseParamReplace = variants.resolveEffectiveModuleInventory(
+  { ...paramVersion, fileURL: 'https://storage/base.glb' },
+  {
+    selectedVariants: { doors: 'var-param-replace', shelves: null },
+    parametricValues: { width: 700, height: 800, depth: 550, thickness: 18 },
+  },
+  null,
+  null,
+  variantDefsMap
+);
+assert.equal(invGlbBaseParamReplace.parts.length, 1);
+assert.equal(invGlbBaseParamReplace.parts[0].widthMm, 800);
+assert.equal(invGlbBaseParamReplace.parts[0].heightMm, 700);
 
 console.log('All Object Variant & Accessory System tests passed successfully!');
