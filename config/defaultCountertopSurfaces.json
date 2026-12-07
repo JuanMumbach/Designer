@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "countertopMaterialTypes": [
+    "marble",
+    "granite",
+    "quartz",
+    "stone",
+    "countertop",
+    "mesada",
+    "marmol",
+    "granito",
+    "cuarzo"
+  ],
+  "countertopDesignSlots": [
+    "marble"
+  ]
+}

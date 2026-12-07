@@ -16,7 +16,7 @@
     "web": "expo start --web",
     "build:web": "expo export --platform web && node scripts/generate-sw-manifest.cjs",
     "lint": "expo lint",
-    "test": "node scripts/variants.test.cjs && node scripts/budget.test.cjs && node --test scripts/parametric.test.cjs scripts/request-efficiency.test.cjs scripts/offline-sync.test.cjs"
+    "test": "node scripts/variants.test.cjs && node scripts/budget.test.cjs && node --test scripts/parametric.test.cjs scripts/countertop.test.cjs scripts/request-efficiency.test.cjs scripts/offline-sync.test.cjs"
   },
   "dependencies": {
     "@expo/vector-icons": "^14.1.0",

@@ -80,10 +80,13 @@ export function getElevationGaps(
   const horizontalGaps: HorizontalGapMeasurement[] = [];
   const verticalGaps: VerticalGapMeasurement[] = [];
 
-  const upperModules = modules.filter(
+  const structuralModules = modules.filter(
+    m => m.object.objectProperties?.movingBehaviour !== 'countertop'
+  );
+  const upperModules = structuralModules.filter(
     m => m.object.objectProperties?.movingBehaviour === 'cupboard' || m.bottom >= 0.5
   );
-  const lowerModules = modules.filter(
+  const lowerModules = structuralModules.filter(
     m => m.object.objectProperties?.movingBehaviour !== 'cupboard' && m.bottom < 0.5
   );
 

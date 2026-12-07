@@ -24,6 +24,7 @@ import {
   resolveActiveVariants,
   serializeDefaultVariantsSegment,
 } from '../../../services/variants';
+import { serializeObjectProperties } from '../../../services/useFurnitureModels';
 
 interface ObjectVariantsSectionProps {
   objectId: string;
@@ -62,21 +63,7 @@ export default function ObjectVariantsSection({
       if (typeof verData.objectProperties === 'string') {
         rawProps = verData.objectProperties;
       } else if (verData.objectProperties && typeof verData.objectProperties === 'object') {
-        const parts: string[] = [];
-        if (verData.objectProperties.geometryType) {
-          parts.push(`geometryType:${verData.objectProperties.geometryType}`);
-        }
-        if (verData.objectProperties.movingBehaviour) {
-          parts.push(`moving-behavior:${verData.objectProperties.movingBehaviour}`);
-        }
-        if (verData.objectProperties.height !== undefined) {
-          parts.push(`height:${verData.objectProperties.height}`);
-        }
-        if (verData.objectProperties.defaultVariants) {
-          const seg = serializeDefaultVariantsSegment(verData.objectProperties.defaultVariants);
-          if (seg) parts.push(seg);
-        }
-        rawProps = parts.join(';');
+        rawProps = serializeObjectProperties(verData.objectProperties);
       }
       setVersionProperties(rawProps);
       const varList = await fetchObjectVariants(objectId, verData.version);

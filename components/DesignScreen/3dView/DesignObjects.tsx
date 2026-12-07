@@ -1,6 +1,13 @@
 import React, { useMemo } from 'react';
 import { generateUUID } from 'three/src/math/MathUtils.js';
-import { ObjectMaterialType, ObjectProperties } from '../../../services/api';
+import {
+  CountertopPartOverride,
+  discoverObjectCountertopSurfaces,
+  LocalCountertopPartBounds,
+  resolveCountertopSnap,
+  WorldCountertopSurface,
+} from '../../../services/countertopSurfaces';
+import { MaterialMeta, MaterialType, ObjectMaterialType, ObjectProperties } from '../../../services/api';
 import { resolveInstanceOverrides } from '../../../services/designMaterialDefaults';
 import { MaterialSlotInfo } from '../../../services/materialSlots';
 import { isHandleVariant, isHandleVariantGroup, parseVariantProperties } from '../../../services/variants';
@@ -88,6 +95,8 @@ export interface DesignObject {
     hidden?: boolean;
     backsplash?: CounterBacksplashConfig;
     parametricValues?: Record<string, number>;
+    countertopPartsOverride?: CountertopPartOverride;
+    countertopSurfaces?: LocalCountertopPartBounds[];
 }
 
 export function createDesignObject(template: ObjectTemplate, position?: [number, number, number]): DesignObject {
@@ -152,6 +161,19 @@ export function duplicateDesignObject(
         hidden: false,
         backsplash: object.backsplash ? { ...object.backsplash } : undefined,
         parametricValues: object.parametricValues ? { ...object.parametricValues } : undefined,
+        countertopPartsOverride: object.countertopPartsOverride
+            ? {
+                  ...(object.countertopPartsOverride.countertopParts
+                      ? { countertopParts: [...object.countertopPartsOverride.countertopParts] }
+                      : {}),
+                  ...(object.countertopPartsOverride.excludedCountertopParts
+                      ? { excludedCountertopParts: [...object.countertopPartsOverride.excludedCountertopParts] }
+                      : {}),
+              }
+            : undefined,
+        countertopSurfaces: object.countertopSurfaces
+            ? object.countertopSurfaces.map(s => ({ ...s }))
+            : undefined,
     };
 }
 
@@ -285,11 +307,61 @@ export function calculateDuplicatePosition(
 
 export const DEFAULT_CUPBOARD_HEIGHT = 1.5;
 
-export function getInitialPosition(template: ObjectTemplate): [number, number, number] {
-    const y = template.objectProperties?.movingBehaviour === 'cupboard'
-        ? (template.objectProperties.height ?? DEFAULT_CUPBOARD_HEIGHT)
-        : 0;
-    return [0, y, 0];
+export function getInitialPosition(
+    template: ObjectTemplate,
+    allObjects?: DesignObject[],
+    context?: {
+        slotTypesByModel?: Record<string, ObjectMaterialType[]>;
+        globalMaterials?: GlobalMaterials;
+    }
+): [number, number, number] {
+    const behaviour = template.objectProperties?.movingBehaviour;
+    if (behaviour === 'cupboard') {
+        return [0, template.objectProperties?.height ?? DEFAULT_CUPBOARD_HEIGHT, 0];
+    }
+    if (behaviour === 'countertop' && allObjects && allObjects.length > 0) {
+        const allSurfaces: WorldCountertopSurface[] = [];
+        for (const candidate of allObjects) {
+            const modelKey = `${candidate.modelId}:${candidate.version}`;
+            allSurfaces.push(
+                ...discoverObjectCountertopSurfaces(candidate, {
+                    slotTypesByModel: context?.slotTypesByModel,
+                    globalMaterials: context?.globalMaterials,
+                    modelKey,
+                })
+            );
+        }
+        if (allSurfaces.length > 0) {
+            const firstSurface = allSurfaces[0];
+            const dims: [number, number, number] = [template.width, template.height, template.depth];
+            const rot = firstSurface.rotation || 0;
+            const cos = Math.cos(rot);
+            const sin = Math.sin(rot);
+            const offsetX = template.objectProperties?.cutout?.offsetX ?? 0;
+            const offsetZ = template.objectProperties?.cutout?.offsetZ ?? 0;
+            const localCx = dims[0] / 2 + offsetX;
+            const localCz = dims[2] / 2 + offsetZ;
+            const startX = Math.max(0, Math.round((firstSurface.centerX - (localCx * cos + localCz * sin)) * 1000) / 1000);
+            const startZ = Math.max(0, Math.round((firstSurface.centerZ - (-localCx * sin + localCz * cos)) * 1000) / 1000);
+            const snap = resolveCountertopSnap({
+                targetPosition: [startX, 0, startZ],
+                rotation: rot,
+                dimensions: dims,
+                objectProperties: template.objectProperties,
+                surfaces: allSurfaces,
+            });
+            if (snap) {
+                return [startX, snap.snappedY, startZ];
+            }
+            const fallbackY =
+                template.objectProperties?.mountType === 'under-mount'
+                    ? firstSurface.bottomY - dims[1]
+                    : firstSurface.topY;
+            return [startX, Math.round(fallbackY * 10000) / 10000, startZ];
+        }
+        return [0, template.objectProperties?.height ?? 0.9, 0];
+    }
+    return [0, 0, 0];
 }
 
 export let objectTemplates: ObjectTemplate[] = [
@@ -362,10 +434,13 @@ export default function DesignObjectsRenderer({
   allObjects,
   onDragStateChange,
   onSlotsDiscovered,
+  onCountertopSurfacesDiscovered,
   globalMaterials,
   globalMaterialsRaw,
   materialDataById,
   slotTypesByModel,
+  materialTypes,
+  materials,
   typeToDesignSlot,
   wallCulling,
   activeMeasurementSide,
@@ -376,7 +451,7 @@ export default function DesignObjectsRenderer({
   objects: DesignObject[],
   origin: [number, number, number],
   onObjectInteraction: (object: DesignObject) => void,
-  onObjectEdited?: (id: string, updates: { name: string, position: [number, number, number], rotation?: number, materialOverrides?: MaterialOverrides, hidden?: boolean, dimensions?: [number, number, number], selectedVariants?: Record<string, string | null>, parametricValues?: Record<string, number> }) => void,
+  onObjectEdited?: (id: string, updates: { name: string, position: [number, number, number], rotation?: number, materialOverrides?: MaterialOverrides, hidden?: boolean, dimensions?: [number, number, number], selectedVariants?: Record<string, string | null>, parametricValues?: Record<string, number>, countertopPartsOverride?: CountertopPartOverride }) => void,
   onObjectDeleted?: (id: string) => void,
   onEditObject?: (object: DesignObject) => void,
   onObjectDuplicate?: (object: DesignObject) => void,
@@ -386,10 +461,13 @@ export default function DesignObjectsRenderer({
   allObjects: DesignObject[],
   onDragStateChange?: (isDragging: boolean) => void,
   onSlotsDiscovered?: (id: string, slots: MaterialSlotInfo[]) => void,
+  onCountertopSurfacesDiscovered?: (id: string, surfaces: LocalCountertopPartBounds[]) => void,
   globalMaterials?: Record<string, AppliedMaterial>,
   globalMaterialsRaw?: GlobalMaterials,
   materialDataById?: Record<string, AppliedMaterial>,
   slotTypesByModel?: Record<string, ObjectMaterialType[]>,
+  materialTypes?: MaterialType[],
+  materials?: MaterialMeta[],
   typeToDesignSlot?: Record<string, string>,
   wallCulling?: WallCulling,
   activeMeasurementSide?: import('../3dViewOverlay/EditMeasurementModal').MeasurementSide,
@@ -425,10 +503,13 @@ export default function DesignObjectsRenderer({
                              allObjects={allObjects}
                              onDragStateChange={onDragStateChange}
                              onSlotsDiscovered={onSlotsDiscovered}
+                             onCountertopSurfacesDiscovered={onCountertopSurfacesDiscovered}
                              globalMaterials={globalMaterials}
                              globalMaterialsRaw={globalMaterialsRaw}
                              materialDataById={materialDataById}
                              slotTypesByModel={slotTypesByModel}
+                             materialTypes={materialTypes}
+                             materials={materials}
                              typeToDesignSlot={typeToDesignSlot}
                              forcedHidden={isAttachedToCulledWall(obj, room3d, wallCulling)}
                              activeMeasurementSide={obj.id === movingObjectId ? activeMeasurementSide : undefined}
@@ -485,11 +566,14 @@ function DesignObjectWithMaterials({
   allObjects,
   onDragStateChange,
   onSlotsDiscovered,
+  onCountertopSurfacesDiscovered,
   interactionDisabled,
   globalMaterials,
   globalMaterialsRaw,
   materialDataById,
   slotTypesByModel,
+  materialTypes,
+  materials,
   typeToDesignSlot,
   forcedHidden,
   activeMeasurementSide,
@@ -506,7 +590,7 @@ function DesignObjectWithMaterials({
   rotation?: number,
   isSelected?: boolean,
   onObjectInteraction: (object: DesignObject) => void,
-  onObjectEdited?: (id: string, updates: { name: string, position: [number, number, number], rotation?: number, materialOverrides?: MaterialOverrides, hidden?: boolean, dimensions?: [number, number, number], selectedVariants?: Record<string, string | null>, parametricValues?: Record<string, number> }) => void,
+  onObjectEdited?: (id: string, updates: { name: string, position: [number, number, number], rotation?: number, materialOverrides?: MaterialOverrides, hidden?: boolean, dimensions?: [number, number, number], selectedVariants?: Record<string, string | null>, parametricValues?: Record<string, number>, countertopPartsOverride?: CountertopPartOverride }) => void,
   onObjectDeleted?: (id: string) => void,
   onEditObject?: (object: DesignObject) => void,
   onObjectDuplicate?: (object: DesignObject) => void,
@@ -515,11 +599,14 @@ function DesignObjectWithMaterials({
   allObjects: DesignObject[],
   onDragStateChange?: (isDragging: boolean) => void,
   onSlotsDiscovered?: (id: string, slots: MaterialSlotInfo[]) => void,
+  onCountertopSurfacesDiscovered?: (id: string, surfaces: LocalCountertopPartBounds[]) => void,
   interactionDisabled?: boolean,
   globalMaterials?: Record<string, AppliedMaterial>,
   globalMaterialsRaw?: GlobalMaterials,
   materialDataById?: Record<string, AppliedMaterial>,
   slotTypesByModel?: Record<string, ObjectMaterialType[]>,
+  materialTypes?: MaterialType[],
+  materials?: MaterialMeta[],
   typeToDesignSlot?: Record<string, string>,
   forcedHidden?: boolean,
   activeMeasurementSide?: import('../3dViewOverlay/EditMeasurementModal').MeasurementSide,
@@ -552,12 +639,15 @@ function DesignObjectWithMaterials({
       allObjects={allObjects}
       onDragStateChange={onDragStateChange}
       onSlotsDiscovered={onSlotsDiscovered}
+      onCountertopSurfacesDiscovered={onCountertopSurfacesDiscovered}
       interactionDisabled={interactionDisabled}
       instanceOverrides={instanceOverrides}
       globalMaterials={globalMaterials}
       globalMaterialsRaw={globalMaterialsRaw}
       materialDataById={materialDataById}
       slotTypesByModel={slotTypesByModel}
+      materialTypes={materialTypes}
+      materials={materials}
       typeToDesignSlot={typeToDesignSlot}
       forcedHidden={forcedHidden}
       activeMeasurementSide={activeMeasurementSide}

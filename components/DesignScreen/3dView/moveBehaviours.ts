@@ -1,5 +1,17 @@
 import { Room3dProps } from './Room3d';
-import { ObjectProperties } from '../../../services/api';
+import { MaterialMeta, MaterialType, ObjectMaterialType, ObjectProperties } from '../../../services/api';
+import {
+  CountertopCandidateObject,
+  CountertopSnapMatch,
+  discoverObjectCountertopSurfaces,
+  resolveCountertopSnap,
+  WorldCountertopSurface,
+} from '../../../services/countertopSurfaces';
+
+export interface MoveContextObject extends CountertopCandidateObject {
+  modelId?: string;
+  version?: number;
+}
 
 export interface MoveContext {
   objectId: string;
@@ -10,13 +22,12 @@ export interface MoveContext {
   objectProperties?: ObjectProperties;
   room3d: Room3dProps;
   magnetEnabled: boolean;
-  allObjects: {
-    id: string;
-    position: [number, number, number];
-    rotation: number;
-    dimensions: [number, number, number];
-    objectProperties?: ObjectProperties;
-  }[];
+  allObjects: MoveContextObject[];
+  countertopSurfaces?: WorldCountertopSurface[];
+  slotTypesByModel?: Record<string, ObjectMaterialType[]>;
+  materialTypes?: MaterialType[];
+  globalMaterials?: Record<string, string>;
+  materials?: MaterialMeta[];
 }
 
 export interface MoveResult {
@@ -25,6 +36,7 @@ export interface MoveResult {
   newZ: number;
   newRot: number;
   resetDragPoint: boolean;
+  countertopSnap?: CountertopSnapMatch | null;
 }
 
 export function freeMove(ctx: MoveContext, targetX: number, targetZ: number): MoveResult {
@@ -176,6 +188,154 @@ export function cupboardMove(
   return result;
 }
 
+export function collectSceneCountertopSurfaces(ctx: {
+  objectId?: string;
+  allObjects: MoveContextObject[];
+  countertopSurfaces?: WorldCountertopSurface[];
+  slotTypesByModel?: Record<string, ObjectMaterialType[]>;
+  materialTypes?: MaterialType[];
+  globalMaterials?: Record<string, string>;
+  materials?: MaterialMeta[];
+}): WorldCountertopSurface[] {
+  if (ctx.countertopSurfaces) {
+    return ctx.objectId
+      ? ctx.countertopSurfaces.filter((s) => s.parentObjectId !== ctx.objectId)
+      : ctx.countertopSurfaces;
+  }
+  const surfaces: WorldCountertopSurface[] = [];
+  for (const other of ctx.allObjects) {
+    if (ctx.objectId && other.id === ctx.objectId) continue;
+    const modelKey =
+      other.modelId && typeof other.version === 'number'
+        ? `${other.modelId}:${other.version}`
+        : undefined;
+    surfaces.push(
+      ...discoverObjectCountertopSurfaces(other, {
+        slotTypesByModel: ctx.slotTypesByModel,
+        materialTypes: ctx.materialTypes,
+        globalMaterials: ctx.globalMaterials,
+        materials: ctx.materials,
+        modelKey,
+      })
+    );
+  }
+  return surfaces;
+}
+
+function clampRotatedPositionToRoom(
+  x: number,
+  z: number,
+  rotation: number,
+  dimensions: [number, number, number],
+  room3d: Room3dProps
+): [number, number] {
+  const cos = Math.cos(rotation || 0);
+  const sin = Math.sin(rotation || 0);
+  const corners = [
+    [0, 0],
+    [dimensions[0], 0],
+    [0, dimensions[2]],
+    [dimensions[0], dimensions[2]],
+  ];
+  let minOffsetX = Infinity;
+  let maxOffsetX = -Infinity;
+  let minOffsetZ = Infinity;
+  let maxOffsetZ = -Infinity;
+  for (const [lx, lz] of corners) {
+    const wx = lx * cos + lz * sin;
+    const wz = -lx * sin + lz * cos;
+    if (wx < minOffsetX) minOffsetX = wx;
+    if (wx > maxOffsetX) maxOffsetX = wx;
+    if (wz < minOffsetZ) minOffsetZ = wz;
+    if (wz > maxOffsetZ) maxOffsetZ = wz;
+  }
+  const minX = -minOffsetX;
+  const maxX = Math.max(minX, room3d.width - maxOffsetX);
+  const minZ = -minOffsetZ;
+  const maxZ = Math.max(minZ, room3d.depth - maxOffsetZ);
+  return [
+    Math.max(minX, Math.min(maxX, x)),
+    Math.max(minZ, Math.min(maxZ, z)),
+  ];
+}
+
+export function countertopMove(
+  ctx: MoveContext,
+  targetX: number,
+  targetZ: number
+): MoveResult {
+  const currentRot = ctx.objectRotation || 0;
+  const [clampedX, clampedZ] = clampRotatedPositionToRoom(
+    targetX,
+    targetZ,
+    currentRot,
+    ctx.objectDimensions,
+    ctx.room3d
+  );
+
+  const surfaces = collectSceneCountertopSurfaces(ctx);
+  let snap = resolveCountertopSnap({
+    fixtureId: ctx.objectId,
+    targetPosition: [clampedX, ctx.initialPosition[1], clampedZ],
+    rotation: currentRot,
+    dimensions: ctx.objectDimensions,
+    objectProperties: ctx.objectProperties,
+    surfaces,
+  });
+
+  let finalX = clampedX;
+  let finalZ = clampedZ;
+  let finalRot = currentRot;
+
+  if (snap && snap.matchedSurfaces.length > 0) {
+    const primarySurface = snap.matchedSurfaces[0];
+    const surfRot = primarySurface.rotation || 0;
+    if (Math.abs(surfRot - currentRot) > 0.05) {
+      const prevCos = Math.cos(currentRot);
+      const prevSin = Math.sin(currentRot);
+      const localCenterX = ctx.objectDimensions[0] / 2;
+      const localCenterZ = ctx.objectDimensions[2] / 2;
+      const worldCenterX = clampedX + localCenterX * prevCos + localCenterZ * prevSin;
+      const worldCenterZ = clampedZ - localCenterX * prevSin + localCenterZ * prevCos;
+
+      const nextCos = Math.cos(surfRot);
+      const nextSin = Math.sin(surfRot);
+      const rotatedOriginX = worldCenterX - (localCenterX * nextCos + localCenterZ * nextSin);
+      const rotatedOriginZ = worldCenterZ - (-localCenterX * nextSin + localCenterZ * nextCos);
+      const [reclampedX, reclampedZ] = clampRotatedPositionToRoom(
+        rotatedOriginX,
+        rotatedOriginZ,
+        surfRot,
+        ctx.objectDimensions,
+        ctx.room3d
+      );
+      const rotatedSnap = resolveCountertopSnap({
+        fixtureId: ctx.objectId,
+        targetPosition: [reclampedX, ctx.initialPosition[1], reclampedZ],
+        rotation: surfRot,
+        dimensions: ctx.objectDimensions,
+        objectProperties: ctx.objectProperties,
+        surfaces,
+      });
+      if (rotatedSnap) {
+        finalX = reclampedX;
+        finalZ = reclampedZ;
+        finalRot = surfRot;
+        snap = rotatedSnap;
+      }
+    }
+  }
+
+  return {
+    newX: finalX,
+    newY: snap ? snap.snappedY : ctx.initialPosition[1],
+    newZ: finalZ,
+    newRot: finalRot,
+    resetDragPoint: false,
+    countertopSnap: snap,
+  };
+}
+
 export function computeDragMove(
   ctx: MoveContext,
   deltaX: number,
@@ -189,5 +349,6 @@ export function computeDragMove(
 
   if (behaviour === 'counter') return wallSnapMove(ctx, targetX, targetZ, mouseX, mouseZ);
   if (behaviour === 'cupboard') return cupboardMove(ctx, targetX, targetZ, mouseX, mouseZ);
+  if (behaviour === 'countertop') return countertopMove(ctx, targetX, targetZ);
   return freeMove(ctx, targetX, targetZ);
 }

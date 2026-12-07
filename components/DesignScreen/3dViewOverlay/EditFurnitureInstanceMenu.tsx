@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Alert, Platform, Pressable, ScrollView, StyleProp, StyleSheet, Switch, Text, TextInput, useWindowDimensions, View, ViewStyle } from "react-native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { DesignObject, GlobalMaterials, MaterialOverrides, resolveGlobalMaterials } from "../3dView/DesignObjects";
-import { MaterialCategory, MaterialMeta, MaterialData, ObjectMaterialType } from "../../../services/api";
+import { MaterialCategory, MaterialMeta, MaterialData, MaterialType, ObjectMaterialType } from "../../../services/api";
+import { CountertopPartOverride, glbSlotPartKey, resolveCountertopSurfaceDecision } from "../../../services/countertopSurfaces";
 import { MaterialSlotInfo } from "../../../services/materialSlots";
 import { DesignMaterialSlot, designSlotByKey, isMaterialRef, normalizeTypeName } from "../../../services/designMaterialDefaults";
 import MaterialPicker from "./MaterialPicker";
@@ -53,6 +54,7 @@ export default function EditFurnitureInstanceMenu({
   onClose,
   materials,
   materialCategories,
+  materialTypes,
   globalMaterials,
   designSlots,
   slotTypesByModel,
@@ -61,7 +63,7 @@ export default function EditFurnitureInstanceMenu({
   containerStyle,
 }: {
   object: DesignObject;
-  onEditComplete: (id: string, updates: { name: string; position: [number, number, number]; materialOverrides?: MaterialOverrides; dimensions?: [number, number, number]; backsplash?: import("../3dView/DesignObjects").CounterBacksplashConfig; selectedVariants?: Record<string, string | null>; parametricValues?: Record<string, number> }) => void;
+  onEditComplete: (id: string, updates: { name: string; position: [number, number, number]; materialOverrides?: MaterialOverrides; dimensions?: [number, number, number]; backsplash?: import("../3dView/DesignObjects").CounterBacksplashConfig; selectedVariants?: Record<string, string | null>; parametricValues?: Record<string, number>; countertopPartsOverride?: CountertopPartOverride }) => void;
   onDimensionPreview?: (id: string, dimensions: [number, number, number]) => void;
   onParametricPreview?: (id: string, parametricValues: Record<string, number> | undefined, dimensions: [number, number, number]) => void;
   onDelete?: (id: string) => void;
@@ -69,6 +71,7 @@ export default function EditFurnitureInstanceMenu({
   onClose?: () => void;
   materials: MaterialMeta[];
   materialCategories: MaterialCategory[];
+  materialTypes?: MaterialType[];
   globalMaterials: GlobalMaterials;
   designSlots: DesignMaterialSlot[];
   slotTypesByModel: Record<string, ObjectMaterialType[]>;
@@ -110,6 +113,14 @@ export default function EditFurnitureInstanceMenu({
     return Array.from(map.values()).sort((a, b) => compareVariantGroups(a.group, b.group));
   }, [object.variants]);
   const [dirtyOverrides, setDirtyOverrides] = useState<Record<number, string>>(object.materialOverrides || {});
+  const [dirtyCountertopOverride, setDirtyCountertopOverride] = useState<CountertopPartOverride>(() => ({
+    countertopParts: object.countertopPartsOverride?.countertopParts
+      ? [...object.countertopPartsOverride.countertopParts]
+      : [],
+    excludedCountertopParts: object.countertopPartsOverride?.excludedCountertopParts
+      ? [...object.countertopPartsOverride.excludedCountertopParts]
+      : [],
+  }));
   const [editingSlot, setEditingSlot] = useState<number | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [sizeWidth, setSizeWidth] = useState(formatSize(object.dimensions[0]));
@@ -483,6 +494,11 @@ export default function EditFurnitureInstanceMenu({
         ? { parametricValues: parametricAnalysis.values }
         : {}),
       selectedVariants: dirtyVariants,
+      countertopPartsOverride:
+        (dirtyCountertopOverride.countertopParts?.length ?? 0) > 0 ||
+        (dirtyCountertopOverride.excludedCountertopParts?.length ?? 0) > 0
+          ? dirtyCountertopOverride
+          : undefined,
       backsplash: isCounter
         ? {
             enabled: backsplashEnabled,
@@ -1080,32 +1096,88 @@ export default function EditFurnitureInstanceMenu({
                 <Text style={styles.sectionTitle}>Textures</Text>
                 {slotList.map(slotInfo => {
                   const hasOverride = dirtyOverrides[slotInfo.slot] !== undefined;
+                  const slotPartKey = glbSlotPartKey(slotInfo.slot);
+                  const inheritedCt = resolveCountertopSurfaceDecision({
+                    partKeys: [slotPartKey],
+                    slot: slotInfo.slot,
+                    moduleProperties: object.objectProperties,
+                    slotContext: {
+                      slotTypes: slotTypeRows,
+                      materialTypes,
+                      materialOverrides: dirtyOverrides,
+                      globalMaterials,
+                      materials,
+                      slotDisplayName: slotInfo.displayName,
+                    },
+                  });
+                  const isCtIn = dirtyCountertopOverride.countertopParts?.includes(slotPartKey) ?? false;
+                  const isCtOut = dirtyCountertopOverride.excludedCountertopParts?.includes(slotPartKey) ?? false;
+                  const ctState: 'auto' | 'yes' | 'no' = isCtIn ? 'yes' : isCtOut ? 'no' : 'auto';
+                  const setSlotCtState = (next: 'auto' | 'yes' | 'no') => {
+                    setDirtyCountertopOverride(prev => ({
+                      countertopParts: [
+                        ...(prev.countertopParts ?? []).filter(k => k !== slotPartKey),
+                        ...(next === 'yes' ? [slotPartKey] : []),
+                      ],
+                      excludedCountertopParts: [
+                        ...(prev.excludedCountertopParts ?? []).filter(k => k !== slotPartKey),
+                        ...(next === 'no' ? [slotPartKey] : []),
+                      ],
+                    }));
+                  };
                   return (
-                    <View key={slotInfo.slot} style={styles.textureRow}>
-                      <View style={styles.textureInfo}>
-                        <Text style={styles.textureMeshName} numberOfLines={1}>
-                          {slotInfo.displayName || `Slot ${slotInfo.slot}`}
-                        </Text>
-                        <Text style={styles.textureStatus} numberOfLines={1}>
-                          {describeSlot(slotInfo)}
-                        </Text>
-                      </View>
-                      <View style={styles.textureActions}>
-                        <Pressable
-                          style={({ pressed }) => [styles.textureButton, pressed && styles.itemPressed]}
-                          onPress={() => setEditingSlot(slotInfo.slot)}
-                        >
-                          <Text style={styles.textureButtonLabel}>Change</Text>
-                        </Pressable>
-                        {hasOverride && (
+                    <View key={slotInfo.slot} style={styles.textureRowWrap}>
+                      <View style={styles.textureRow}>
+                        <View style={styles.textureInfo}>
+                          <Text style={styles.textureMeshName} numberOfLines={1}>
+                            {slotInfo.displayName || `Slot ${slotInfo.slot}`}
+                          </Text>
+                          <Text style={styles.textureStatus} numberOfLines={1}>
+                            {describeSlot(slotInfo)}
+                          </Text>
+                        </View>
+                        <View style={styles.textureActions}>
                           <Pressable
-                            style={({ pressed }) => [styles.textureResetButton, pressed && styles.itemPressed]}
-                            onPress={() => handleResetSlot(slotInfo.slot)}
+                            style={({ pressed }) => [styles.textureButton, pressed && styles.itemPressed]}
+                            onPress={() => setEditingSlot(slotInfo.slot)}
                           >
-                            <Text style={styles.textureResetLabel}>Reset</Text>
+                            <Text style={styles.textureButtonLabel}>Change</Text>
                           </Pressable>
-                        )}
+                          {hasOverride && (
+                            <Pressable
+                              style={({ pressed }) => [styles.textureResetButton, pressed && styles.itemPressed]}
+                              onPress={() => handleResetSlot(slotInfo.slot)}
+                            >
+                              <Text style={styles.textureResetLabel}>Reset</Text>
+                            </Pressable>
+                          )}
+                        </View>
                       </View>
+                      {object.objectProperties?.movingBehaviour !== 'countertop' && (
+                        <View style={styles.ctSlotOverrideRow}>
+                          <Text style={styles.ctSlotOverrideLabel}>Mesada:</Text>
+                          <View style={styles.ctSlotOverrideChips}>
+                            {[
+                              { id: 'auto' as const, label: `Auto (${inheritedCt ? 'Sí' : 'No'})` },
+                              { id: 'yes' as const, label: 'Sí' },
+                              { id: 'no' as const, label: 'No' },
+                            ].map(opt => {
+                              const active = ctState === opt.id;
+                              return (
+                                <Pressable
+                                  key={opt.id}
+                                  style={[styles.ctSlotChip, active && styles.ctSlotChipActive]}
+                                  onPress={() => setSlotCtState(opt.id)}
+                                >
+                                  <Text style={[styles.ctSlotChipText, active && styles.ctSlotChipTextActive]}>
+                                    {opt.label}
+                                  </Text>
+                                </Pressable>
+                              );
+                            })}
+                          </View>
+                        </View>
+                      )}
                     </View>
                   );
                 })}
@@ -1475,16 +1547,57 @@ const styles = StyleSheet.create({
     color: GLASS.text,
     textAlign: "center",
   },
-  textureRow: {
-    flexDirection: "row",
-    alignItems: "center",
+  textureRowWrap: {
     backgroundColor: GLASS.bgInput,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
     borderRadius: RADII.md,
     marginBottom: 8,
     borderWidth: 1,
     borderColor: GLASS.border,
+    overflow: "hidden",
+  },
+  textureRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+  },
+  ctSlotOverrideRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    paddingHorizontal: 12,
+    paddingBottom: 8,
+    gap: 8,
+  },
+  ctSlotOverrideLabel: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: GLASS.textMuted,
+  },
+  ctSlotOverrideChips: {
+    flexDirection: "row",
+    gap: 4,
+  },
+  ctSlotChip: {
+    paddingVertical: 3,
+    paddingHorizontal: 8,
+    borderRadius: RADII.pill,
+    backgroundColor: GLASS.bg,
+    borderWidth: 1,
+    borderColor: GLASS.border,
+  },
+  ctSlotChipActive: {
+    backgroundColor: COLORS.primarySoft,
+    borderColor: COLORS.primary,
+  },
+  ctSlotChipText: {
+    fontSize: 10,
+    fontWeight: "600",
+    color: GLASS.textMuted,
+  },
+  ctSlotChipTextActive: {
+    color: COLORS.primary,
+    fontWeight: "700",
   },
   textureInfo: {
     flex: 1,

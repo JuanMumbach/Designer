@@ -4,21 +4,69 @@ import { ObjectTemplate } from '../components/DesignScreen/3dView/DesignObjects'
 import {
   addObjectShortcut,
   cloneObject,
+  CountertopCutoutSpec,
   fetchPublicObjectModels,
+  MovingBehaviour,
   removeObjectShortcut,
   ObjectCategory,
   ObjectModel,
   ObjectProperties,
 } from './api';
+import {
+  normalizeMountType,
+  parseCutoutSegment,
+  parsePartListSegment,
+  sanitizeCutoutSpec,
+  serializeCutoutSegment,
+  serializePartListSegment,
+} from './countertopSurfaces';
 import { networkMonitor } from './offline';
 import { getWorkspaceCatalogObjectsOfflineFirst } from './offline/catalogSync';
-import { parseDefaultVariantsSegment } from './variants';
+import { parseDefaultVariantsSegment, serializeDefaultVariantsSegment } from './variants';
 
 function normalizeGeometryType(raw: unknown): 'glb' | 'parametric' | undefined {
   if (typeof raw !== 'string') return undefined;
   const norm = raw.trim().toLowerCase();
   if (norm === 'parametric') return 'parametric';
   if (norm === 'glb') return 'glb';
+  return undefined;
+}
+
+function normalizeMovingBehaviour(raw: unknown): MovingBehaviour | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const norm = raw.trim().toLowerCase();
+  if (norm === 'counter' || norm === 'cupboard' || norm === 'countertop' || norm === 'free') {
+    return norm;
+  }
+  return undefined;
+}
+
+function safeNormalizeMountType(raw: unknown): import('./api').CountertopMountType | undefined {
+  if (typeof normalizeMountType === 'function') return normalizeMountType(raw);
+  if (typeof raw !== 'string') return undefined;
+  const norm = raw.trim().toLowerCase();
+  if (norm === 'top-mount' || norm === 'topmount' || norm === 'top_mount' || norm === 'top') return 'top-mount';
+  if (norm === 'under-mount' || norm === 'undermount' || norm === 'under_mount' || norm === 'under') return 'under-mount';
+  return undefined;
+}
+
+function safeParsePartList(raw: string): string[] {
+  if (typeof parsePartListSegment === 'function') return parsePartListSegment(raw);
+  return raw.split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+function normalizeStringArray(raw: unknown): string[] | undefined {
+  if (Array.isArray(raw)) {
+    const clean = raw
+      .filter((item): item is string => typeof item === 'string')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return clean.length > 0 ? clean : undefined;
+  }
+  if (typeof raw === 'string') {
+    const clean = safeParsePartList(raw);
+    return clean.length > 0 ? clean : undefined;
+  }
   return undefined;
 }
 
@@ -39,28 +87,45 @@ export function parseObjectProperties(raw: unknown): ObjectProperties | undefine
   if (typeof raw !== 'string') {
     const obj = raw as Record<string, unknown>;
     const geometryType = normalizeGeometryType(obj.geometryType ?? obj['geometry-type']);
-    const behaviour = (
+    const behaviour = normalizeMovingBehaviour(
       obj.movingBehaviour ??
       obj['moving-behaviour'] ??
       obj['moving-behavior']
-    ) as string | undefined;
-    const h = obj.height as number | undefined;
+    );
+    const h = typeof obj.height === 'number' && Number.isFinite(obj.height) ? obj.height : undefined;
     const defVars = (obj.defaultVariants ?? obj['default-variants']) as Record<string, string | null> | undefined;
+    const countertopParts = normalizeStringArray(obj.countertopParts ?? obj['countertop-parts']);
+    const excludedCountertopParts = normalizeStringArray(
+      obj.excludedCountertopParts ?? obj['excluded-countertop-parts']
+    );
+    const mountType = safeNormalizeMountType(obj.mountType ?? obj['mount-type']);
+    const rawCutout = obj.cutout;
+    const cutout =
+      typeof rawCutout === 'string' && typeof parseCutoutSegment === 'function'
+        ? parseCutoutSegment(rawCutout)
+        : rawCutout && typeof rawCutout === 'object' && typeof sanitizeCutoutSpec === 'function'
+          ? sanitizeCutoutSpec(rawCutout as Partial<CountertopCutoutSpec>)
+          : undefined;
 
-    if (geometryType || behaviour || h !== undefined || defVars) {
+    if (
+      geometryType ||
+      behaviour ||
+      h !== undefined ||
+      defVars ||
+      countertopParts ||
+      excludedCountertopParts ||
+      mountType ||
+      cutout
+    ) {
       const result: ObjectProperties = {};
-      if (geometryType) {
-        result.geometryType = geometryType;
-      }
-      if (behaviour) {
-        result.movingBehaviour = behaviour.toLowerCase() as 'counter' | 'cupboard' | 'free';
-      }
-      if (h !== undefined) {
-        result.height = h;
-      }
-      if (defVars) {
-        result.defaultVariants = defVars;
-      }
+      if (geometryType) result.geometryType = geometryType;
+      if (behaviour) result.movingBehaviour = behaviour;
+      if (h !== undefined) result.height = h;
+      if (defVars) result.defaultVariants = defVars;
+      if (countertopParts) result.countertopParts = countertopParts;
+      if (excludedCountertopParts) result.excludedCountertopParts = excludedCountertopParts;
+      if (mountType) result.mountType = mountType;
+      if (cutout) result.cutout = cutout;
       return result;
     }
     return undefined;
@@ -78,16 +143,70 @@ export function parseObjectProperties(raw: unknown): ObjectProperties | undefine
     if (key === 'geometrytype' || key === 'geometry-type') {
       const parsedGeometryType = normalizeGeometryType(value);
       if (parsedGeometryType) result.geometryType = parsedGeometryType;
-    } else if (key === 'moving-behavior' || key === 'moving-behaviour') {
-      result.movingBehaviour = value.toLowerCase() as 'counter' | 'cupboard' | 'free';
+    } else if (key === 'moving-behavior' || key === 'moving-behaviour' || key === 'movingbehaviour') {
+      const parsedBehaviour = normalizeMovingBehaviour(value);
+      if (parsedBehaviour) result.movingBehaviour = parsedBehaviour;
     } else if (key === 'height') {
       const parsed = parseFloat(value);
       if (!isNaN(parsed)) result.height = parsed;
     } else if (key === 'default-variants' || key === 'defaultvariants') {
       result.defaultVariants = parseDefaultVariantsSegment(value);
+    } else if (key === 'countertop-parts' || key === 'countertopparts') {
+      const list = safeParsePartList(value);
+      if (list.length > 0) result.countertopParts = list;
+    } else if (key === 'excluded-countertop-parts' || key === 'excludedcountertopparts') {
+      const list = safeParsePartList(value);
+      if (list.length > 0) result.excludedCountertopParts = list;
+    } else if (key === 'mount-type' || key === 'mounttype') {
+      const parsedMount = safeNormalizeMountType(value);
+      if (parsedMount) result.mountType = parsedMount;
+    } else if (key === 'cutout') {
+      const parsedCutout = typeof parseCutoutSegment === 'function' ? parseCutoutSegment(value) : undefined;
+      if (parsedCutout) result.cutout = parsedCutout;
     }
   }
   return Object.keys(result).length > 0 ? result : undefined;
+}
+
+export function serializeObjectProperties(
+  props: ObjectProperties,
+  options?: { extraRaw?: string; forceGlb?: boolean }
+): string {
+  const segments: string[] = [];
+  if (props.geometryType === 'parametric') {
+    segments.push('geometryType:parametric');
+  } else if (props.geometryType === 'glb' && options?.forceGlb) {
+    segments.push('geometryType:glb');
+  }
+  if (props.movingBehaviour) {
+    segments.push(`moving-behavior:${props.movingBehaviour}`);
+  }
+  if (props.height !== undefined && Number.isFinite(props.height)) {
+    segments.push(`height:${props.height}`);
+  }
+  if (props.mountType) {
+    segments.push(`mount-type:${props.mountType}`);
+  }
+  if (props.cutout) {
+    const cutoutSeg = serializeCutoutSegment(props.cutout);
+    if (cutoutSeg) segments.push(cutoutSeg);
+  }
+  if (props.countertopParts && props.countertopParts.length > 0) {
+    const seg = serializePartListSegment('countertop-parts', props.countertopParts);
+    if (seg) segments.push(seg);
+  }
+  if (props.excludedCountertopParts && props.excludedCountertopParts.length > 0) {
+    const seg = serializePartListSegment('excluded-countertop-parts', props.excludedCountertopParts);
+    if (seg) segments.push(seg);
+  }
+  if (props.defaultVariants && Object.keys(props.defaultVariants).length > 0) {
+    const seg = serializeDefaultVariantsSegment(props.defaultVariants);
+    if (seg) segments.push(seg);
+  }
+  if (options?.extraRaw?.trim()) {
+    segments.push(options.extraRaw.trim());
+  }
+  return segments.join(';');
 }
 
 export function useObjectTemplates(workspaceId?: string) {

@@ -7,6 +7,7 @@ export interface GlbPart {
   materialName: string | null;
   identifier: string;
   displayName: string;
+  nodeName?: string | null;
 }
 
 const GLB_MAGIC = 0x46546c67;
@@ -90,6 +91,20 @@ export function extractGlbParts(bytes: Uint8Array): GlbPart[] {
   const gltf = parseGlbJson(bytes);
   const meshes = Array.isArray(gltf.meshes) ? (gltf.meshes as unknown[]) : [];
   const materials = Array.isArray(gltf.materials) ? (gltf.materials as unknown[]) : [];
+  const nodes = Array.isArray(gltf.nodes) ? (gltf.nodes as { name?: string; mesh?: number }[]) : [];
+
+  const nodeNamesByMesh = new Map<number, string>();
+  for (const node of nodes) {
+    if (
+      typeof node?.mesh === 'number' &&
+      Number.isInteger(node.mesh) &&
+      typeof node.name === 'string' &&
+      node.name.trim() &&
+      !nodeNamesByMesh.has(node.mesh)
+    ) {
+      nodeNamesByMesh.set(node.mesh, sanitizeNodeName(node.name));
+    }
+  }
 
   const namesUsed: Record<string, number> = {};
   const createUniqueName = (name: string): string => {
@@ -106,9 +121,10 @@ export function extractGlbParts(bytes: Uint8Array): GlbPart[] {
     const meshDef = meshes[meshIndex] as
       | { name?: string; primitives?: unknown[] }
       | undefined;
+    const nodeName = nodeNamesByMesh.get(meshIndex) ?? null;
     const meshName = meshDef?.name
       ? sanitizeNodeName(meshDef.name)
-      : `mesh_${meshIndex}`;
+      : nodeName || `mesh_${meshIndex}`;
     const primitives = Array.isArray(meshDef?.primitives)
       ? (meshDef.primitives as { material?: number }[])
       : [];
@@ -130,6 +146,7 @@ export function extractGlbParts(bytes: Uint8Array): GlbPart[] {
         materialName,
         identifier,
         displayName: materialName ? materialName : identifier,
+        nodeName,
       });
     }
   }

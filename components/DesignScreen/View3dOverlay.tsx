@@ -14,6 +14,7 @@ import {
   parseVariantProperties,
 } from "../../services/variants";
 import { CameraStateSnapshot, ThumbnailCaptureApi } from "../../services/thumbnailCapture";
+import { CountertopPartOverride } from "../../services/countertopSurfaces";
 import { AppliedMaterial, createDesignObject, DesignObject, getInitialPosition, GlobalMaterials, MaterialOverrides, ObjectTemplate } from "./3dView/DesignObjects";
 import { Room3dProps, WallIdentifier } from "./3dView/Room3d";
 import BottomSheet from "./3dViewOverlay/BottomSheet";
@@ -37,7 +38,7 @@ interface View3dOverlayProps {
   room3dProps: Room3dProps;
   setRoom3d: React.Dispatch<React.SetStateAction<Room3dProps>>;
   onObjectAdded: (newObject: DesignObject) => void;
-  onObjectEdited: (id: string, updates: { name: string; position: [number, number, number]; rotation?: number; materialOverrides?: MaterialOverrides; dimensions?: [number, number, number]; selectedVariants?: Record<string, string | null>; parametricValues?: Record<string, number> }) => void;
+  onObjectEdited: (id: string, updates: { name: string; position: [number, number, number]; rotation?: number; materialOverrides?: MaterialOverrides; dimensions?: [number, number, number]; selectedVariants?: Record<string, string | null>; parametricValues?: Record<string, number>; countertopPartsOverride?: CountertopPartOverride }) => void;
   onParametricPreview?: (id: string, parametricValues: Record<string, number> | undefined, dimensions: [number, number, number]) => void;
   onObjectDeleted: (id: string) => void;
   onObjectDuplicate?: (object: DesignObject) => void;
@@ -368,7 +369,22 @@ export default function View3dOverlay({
     setIsGlobalMaterialsVisible(false);
     setIsMaterialsPreviewsVisible(false);
     onClearMeasurementEdit?.();
-    onObjectAdded(createDesignObject(objectType, getInitialPosition(objectType)));
+    const initialPos = getInitialPosition(objectType, designObjects, {
+      slotTypesByModel,
+      globalMaterials,
+    });
+    const created = createDesignObject(objectType, initialPos);
+    if (objectType.objectProperties?.movingBehaviour === 'countertop' && designObjects.length > 0) {
+      const candidateSurface = designObjects.find(
+        (o) =>
+          !o.hidden &&
+          ((o.countertopSurfaces?.length ?? 0) > 0 || o.objectProperties?.movingBehaviour === 'counter')
+      );
+      if (candidateSurface) {
+        created.rotation = candidateSurface.rotation || 0;
+      }
+    }
+    onObjectAdded(created);
   };
 
   const handleEditObject = (object: DesignObject) => {
@@ -390,7 +406,7 @@ export default function View3dOverlay({
 
   const handleObjectEditAndClose = (
     id: string,
-    updates: { name: string; position: [number, number, number]; rotation?: number; materialOverrides?: MaterialOverrides; dimensions?: [number, number, number]; selectedVariants?: Record<string, string | null>; parametricValues?: Record<string, number> }
+    updates: { name: string; position: [number, number, number]; rotation?: number; materialOverrides?: MaterialOverrides; dimensions?: [number, number, number]; selectedVariants?: Record<string, string | null>; parametricValues?: Record<string, number>; countertopPartsOverride?: CountertopPartOverride }
   ) => {
     onObjectEdited(id, updates);
     closeEditMenu();
@@ -790,6 +806,7 @@ export default function View3dOverlay({
         onClose={closeEditMenu}
         materials={materials}
         materialCategories={materialCategories}
+        materialTypes={materialTypes}
         globalMaterials={globalMaterials}
         designSlots={designSlots}
         slotTypesByModel={slotTypesByModel}
@@ -890,6 +907,7 @@ export default function View3dOverlay({
                 onClose={closeEditMenu}
                 materials={materials}
                 materialCategories={materialCategories}
+                materialTypes={materialTypes}
                 globalMaterials={globalMaterials}
                 designSlots={designSlots}
                 slotTypesByModel={slotTypesByModel}

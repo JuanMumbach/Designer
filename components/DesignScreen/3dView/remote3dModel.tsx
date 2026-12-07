@@ -1,12 +1,21 @@
-import { Billboard, Box, Gltf, ScreenSizer, Text } from '@react-three/drei/native';
+import { Billboard, Box, Gltf, Line, ScreenSizer, Text } from '@react-three/drei/native';
 import { ThreeEvent, useFrame } from '@react-three/fiber';
-import * as FileSystem from 'expo-file-system';
-import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Platform } from 'react-native';
 import * as THREE from 'three';
-import { ObjectMaterialType } from '../../../services/api';
+import { MaterialMeta, MaterialType, ObjectMaterialType } from '../../../services/api';
+import {
+    CountertopSnapMatch,
+    createDefaultCutoutSpec,
+    LocalCountertopPartBounds,
+    resolveCountertopSnap,
+    resolveCountertopSurfaceDecision,
+    resolveParametricBoardIsCountertop,
+    sanitizeCutoutSpec,
+} from '../../../services/countertopSurfaces';
+import { buildCutout2DShape, createCutoutOutlinePoints } from '../../../services/cutoutGuideGeometry';
 import { normalizeTypeName, resolveMaterialValue } from '../../../services/designMaterialDefaults';
-import { extractGlbParts, readGlbBytes, sanitizeNodeName } from '../../../services/glbParts';
+import { extractGlbParts, GlbPart, readGlbBytes, sanitizeNodeName } from '../../../services/glbParts';
 import { createEdgeOutlines, disposeEdgeOutlines, updateEdgeOutlines } from '../../../services/edgeOutlines';
 import { fitScaleFromSize, measureModelSizeInParent } from '../../../services/modelFit';
 import {
@@ -31,7 +40,7 @@ import { AppliedMaterial, DesignObject, GlobalMaterials, resolveGlobalMaterials 
 import ObjectMeasurements3D from './ObjectMeasurements3D';
 import { Room3dProps } from './Room3d';
 import ViewportClampedScreenSizer from './ViewportClampedScreenSizer';
-import { computeDragMove, MoveContext } from './moveBehaviours';
+import { collectSceneCountertopSurfaces, computeDragMove, MoveContext } from './moveBehaviours';
 import {
     getActiveReplaceVariant,
     isVariantParametric,
@@ -566,8 +575,183 @@ function AdditiveVariantMesh({
     );
 }
 
+function measureGlbCountertopBoundsInParent(
+    model: THREE.Object3D,
+    fitScale: [number, number, number],
+    maps: SlotIndexMaps | null,
+    parts: GlbPart[] | null,
+    options: {
+        moduleProperties?: import('../../../services/api').ObjectProperties;
+        instanceOverride?: import('../../../services/countertopSurfaces').CountertopPartOverride;
+        slotTypes?: ObjectMaterialType[] | null;
+        materialTypes?: MaterialType[] | null;
+        materialOverrides?: Record<number, string> | null;
+        globalMaterials?: Record<string, string> | null;
+        materials?: MaterialMeta[] | null;
+    }
+): LocalCountertopPartBounds[] {
+    const parent = model.parent;
+    if (!parent) return [];
+    model.updateWorldMatrix(true, true);
+
+    const inverseModel = new THREE.Matrix4().copy(model.matrixWorld).invert();
+    const toParent = new THREE.Matrix4().copy(parent.matrixWorld).invert().multiply(model.matrixWorld);
+    const childMatrix = new THREE.Matrix4();
+
+    const results: LocalCountertopPartBounds[] = [];
+    let meshIdx = 0;
+
+    model.traverse((child) => {
+        if (!(child instanceof THREE.Mesh) || !child.geometry) return;
+        const slot = maps ? resolveMeshSlot(child, maps) : null;
+        const meshName = sanitizeNodeName(child.name || '');
+        const parentName = sanitizeNodeName(child.parent?.name || '');
+        const matName = (child.material as THREE.Material | null)?.name ?? null;
+
+        const matchingPart = parts?.find(
+            (p) =>
+                p.identifier === meshName ||
+                (p.nodeName && (p.nodeName === meshName || p.nodeName === parentName)) ||
+                (slot !== null && p.materialIndex === slot)
+        );
+
+        const candidateKeys = [meshName, parentName].filter(Boolean);
+        if (matchingPart?.identifier) candidateKeys.push(matchingPart.identifier);
+        if (matchingPart?.nodeName) candidateKeys.push(matchingPart.nodeName);
+        if (matName) candidateKeys.push(`mat:${matName}`);
+
+        const isCountertop = resolveCountertopSurfaceDecision({
+            partKeys: candidateKeys,
+            slot,
+            moduleProperties: options.moduleProperties,
+            instanceOverride: options.instanceOverride,
+            slotContext: {
+                slotTypes: options.slotTypes,
+                materialTypes: options.materialTypes,
+                materialOverrides: options.materialOverrides,
+                globalMaterials: options.globalMaterials,
+                materials: options.materials,
+                slotDisplayName: matchingPart?.displayName ?? matName,
+            },
+        });
+        if (!isCountertop) return;
+
+        if (!child.geometry.boundingBox) child.geometry.computeBoundingBox();
+        const bounds = child.geometry.boundingBox;
+        if (!bounds || bounds.isEmpty()) return;
+
+        childMatrix.multiplyMatrices(inverseModel, child.matrixWorld);
+        const boxInParent = bounds.clone().applyMatrix4(childMatrix).applyMatrix4(toParent);
+        if (boxInParent.isEmpty()) return;
+
+        const sx = fitScale[0] > 0 ? fitScale[0] : 1;
+        const sy = fitScale[1] > 0 ? fitScale[1] : 1;
+        const sz = fitScale[2] > 0 ? fitScale[2] : 1;
+
+        const minX = boxInParent.min.x * sx;
+        const maxX = boxInParent.max.x * sx;
+        const minY = boxInParent.min.y * sy;
+        const maxY = boxInParent.max.y * sy;
+        const minZ = boxInParent.min.z * sz;
+        const maxZ = boxInParent.max.z * sz;
+
+        const w = maxX - minX;
+        const h = maxY - minY;
+        const d = maxZ - minZ;
+        if (!(w > 1e-4 && h > 1e-4 && d > 1e-4)) return;
+
+        meshIdx += 1;
+        results.push({
+            partKey: matchingPart?.identifier || meshName || `glb_part_${meshIdx}`,
+            slot: slot ?? undefined,
+            label: matchingPart?.displayName ?? matName ?? meshName,
+            localX: minX,
+            localY: minY,
+            localZ: minZ,
+            width: w,
+            height: h,
+            depth: d,
+        });
+    });
+
+    return results;
+}
+
+function DragCutoutGuide3D({
+    origin,
+    position,
+    rotation,
+    dimensions,
+    objectProperties,
+    snap,
+}: {
+    origin: [number, number, number];
+    position: [number, number, number];
+    rotation: number;
+    dimensions: [number, number, number];
+    objectProperties?: import('../../../services/api').ObjectProperties;
+    snap?: CountertopSnapMatch | null;
+}) {
+    const spec = useMemo(
+        () => sanitizeCutoutSpec(objectProperties?.cutout, dimensions) ?? createDefaultCutoutSpec(dimensions),
+        [objectProperties?.cutout, dimensions]
+    );
+
+    const outlinePoints = useMemo(
+        () => createCutoutOutlinePoints(spec.shape, spec.width, spec.depth, spec.cornerRadius ?? 0),
+        [spec.shape, spec.width, spec.depth, spec.cornerRadius]
+    );
+
+    const fillGeo = useMemo(() => {
+        const shape2d = buildCutout2DShape(spec);
+        const geo = new THREE.ShapeGeometry(shape2d, 24);
+        geo.rotateX(-Math.PI / 2);
+        return geo;
+    }, [spec]);
+
+    useEffect(() => {
+        return () => {
+            fillGeo.dispose();
+        };
+    }, [fillGeo]);
+
+    const cos = Math.cos(rotation || 0);
+    const sin = Math.sin(rotation || 0);
+    const localCx = dimensions[0] / 2 + (spec.offsetX ?? 0);
+    const localCz = dimensions[2] / 2 + (spec.offsetZ ?? 0);
+    const worldX = origin[0] + position[0] + localCx * cos + localCz * sin;
+    const worldZ = origin[2] + position[2] - localCx * sin + localCz * cos;
+    const guideY = origin[1] + (snap ? snap.surfaceTopY : position[1]) + 0.003;
+
+    const isMatched = Boolean(snap && snap.matchedSurfaces.length > 0);
+    const isFull = Boolean(snap && snap.totalCoverageRatio >= 0.95);
+    const strokeColor = !isMatched ? '#ef4444' : isFull ? '#2563eb' : '#f59e0b';
+
+    return (
+        <group position={[worldX, guideY, worldZ]} rotation={[0, rotation || 0, 0]}>
+            <mesh geometry={fillGeo} renderOrder={1001}>
+                <meshBasicMaterial
+                    color={strokeColor}
+                    transparent
+                    opacity={0.22}
+                    depthTest={false}
+                    depthWrite={false}
+                    side={THREE.DoubleSide}
+                />
+            </mesh>
+            <Line
+                points={outlinePoints}
+                color={strokeColor}
+                lineWidth={2.5}
+                depthTest={false}
+                renderOrder={1002}
+            />
+        </group>
+    );
+}
+
 export function DesignObject3D({
-    obj, position, origin, dimensions, modelScale, rotation, onObjectInteraction, onDeselect, isSelected, onObjectEdited, onObjectDeleted, onEditObject, onObjectDuplicate, room3d, magnetEnabled, allObjects, onDragStateChange, onSlotsDiscovered, interactionDisabled, instanceOverrides, globalMaterials, globalMaterialsRaw, materialDataById, slotTypesByModel, typeToDesignSlot, forcedHidden, activeMeasurementSide, onSelectMeasurement, defaultHandleType
+    obj, position, origin, dimensions, modelScale, rotation, onObjectInteraction, onDeselect, isSelected, onObjectEdited, onObjectDeleted, onEditObject, onObjectDuplicate, room3d, magnetEnabled, allObjects, onDragStateChange, onSlotsDiscovered, onCountertopSurfacesDiscovered, interactionDisabled, instanceOverrides, globalMaterials, globalMaterialsRaw, materialDataById, slotTypesByModel, materialTypes, materials, typeToDesignSlot, forcedHidden, activeMeasurementSide, onSelectMeasurement, defaultHandleType
 }: {
     obj: DesignObject,
     position: [number, number, number],
@@ -587,12 +771,15 @@ export function DesignObject3D({
     allObjects: DesignObject[],
     onDragStateChange?: (isDragging: boolean) => void,
     onSlotsDiscovered?: (id: string, slots: MaterialSlotInfo[]) => void,
+    onCountertopSurfacesDiscovered?: (id: string, surfaces: LocalCountertopPartBounds[]) => void,
     interactionDisabled?: boolean,
     instanceOverrides?: Record<number, AppliedMaterial>,
     globalMaterials?: Record<string, AppliedMaterial>,
     globalMaterialsRaw?: GlobalMaterials,
     materialDataById?: Record<string, AppliedMaterial>,
     slotTypesByModel?: Record<string, ObjectMaterialType[]>,
+    materialTypes?: MaterialType[],
+    materials?: MaterialMeta[],
     typeToDesignSlot?: Record<string, string>,
     forcedHidden?: boolean,
     activeMeasurementSide?: import('../3dViewOverlay/EditMeasurementModal').MeasurementSide,
@@ -653,9 +840,11 @@ export function DesignObject3D({
     const meshOriginalMaterialsRef = useRef<WeakMap<THREE.Mesh, THREE.Material>>(new WeakMap());
     const originalMaterialsRef = useRef<Map<number, THREE.Material>>(new Map());
     const slotMapsRef = useRef<SlotIndexMaps | null>(null);
+    const glbPartsRef = useRef<GlbPart[] | null>(null);
     const overrideVersionRef = useRef(0);
     const textureLoaderRef = useRef<THREE.TextureLoader | null>(null);
     const slotsDiscoveredRef = useRef(false);
+    const lastCountertopSigRef = useRef<string>('');
     const [groupReady, setGroupReady] = useState(false);
     const [slotMapsReady, setSlotMapsReady] = useState(false);
     const [texturesResolved, setTexturesResolved] = useState(false);
@@ -694,6 +883,8 @@ export function DesignObject3D({
     const [modelFitSize, setModelFitSize] = useState<THREE.Vector3 | null>(null);
     const onSlotsDiscoveredRef = useRef(onSlotsDiscovered);
     onSlotsDiscoveredRef.current = onSlotsDiscovered;
+    const onCountertopSurfacesDiscoveredRef = useRef(onCountertopSurfacesDiscovered);
+    onCountertopSurfacesDiscoveredRef.current = onCountertopSurfacesDiscovered;
 
     const handleGltfReady = useCallback((group: THREE.Group | null) => {
       gltfRef.current = group;
@@ -810,10 +1001,12 @@ export function DesignObject3D({
           const parts = extractGlbParts(bytes);
           const maps = buildSlotIndexMaps(parts);
           if (cancelled) return;
+          glbPartsRef.current = parts;
           slotMapsRef.current = maps;
         } catch (err) {
           console.warn('Failed to parse GLB material slots:', err);
           if (cancelled) return;
+          glbPartsRef.current = null;
           slotMapsRef.current = null;
         } finally {
           if (!cancelled) setSlotMapsReady(true);
@@ -851,6 +1044,101 @@ export function DesignObject3D({
 
     const modelKey = `${obj.modelId}:${obj.version}`;
     const objectSlotTypes = slotTypesByModel ? slotTypesByModel[modelKey] ?? null : undefined;
+
+    useEffect(() => {
+      if (!onCountertopSurfacesDiscoveredRef.current) return;
+      if (obj.objectProperties?.movingBehaviour === 'countertop') {
+        if (lastCountertopSigRef.current !== '[]') {
+          lastCountertopSigRef.current = '[]';
+          onCountertopSurfacesDiscoveredRef.current(obj.id, []);
+        }
+        return;
+      }
+
+      if (isParametric) {
+        if (!evaluatedParametric) return;
+        const slotMap = new Map<number, string>();
+        for (const s of evaluatedParametric.slots) slotMap.set(s.slot, s.displayName);
+        const discovered: LocalCountertopPartBounds[] = [];
+        for (const board of evaluatedParametric.boards) {
+          const isCt = resolveParametricBoardIsCountertop(board, {
+            moduleProperties: obj.objectProperties,
+            instanceOverride: obj.countertopPartsOverride,
+            slotTypes: objectSlotTypes,
+            materialTypes,
+            materialOverrides: obj.materialOverrides,
+            globalMaterials: globalMaterialsRaw,
+            materials,
+            slotDisplayName: slotMap.get(board.materialSlot),
+          });
+          if (!isCt) continue;
+          discovered.push({
+            partKey: board.id,
+            slot: board.materialSlot,
+            label: board.name,
+            localX: board.xM,
+            localY: board.yM,
+            localZ: board.zM,
+            width: board.widthM,
+            height: board.heightM,
+            depth: board.depthM,
+          });
+        }
+        const sig = JSON.stringify(discovered);
+        if (sig !== lastCountertopSigRef.current) {
+          lastCountertopSigRef.current = sig;
+          onCountertopSurfacesDiscoveredRef.current(obj.id, discovered);
+        }
+        return;
+      }
+
+      const group = gltfRef.current;
+      if (!group || !groupReady || !slotMapsReady) return;
+      if (obj.modelId && slotTypesByModel && objectSlotTypes === undefined) return;
+
+      const computedFitScale: [number, number, number] =
+        fitScaleFromSize(modelFitSize, dimensions) ?? [1, 1, 1];
+      const discovered = measureGlbCountertopBoundsInParent(
+        group,
+        computedFitScale,
+        slotMapsRef.current,
+        glbPartsRef.current,
+        {
+          moduleProperties: obj.objectProperties,
+          instanceOverride: obj.countertopPartsOverride,
+          slotTypes: objectSlotTypes,
+          materialTypes,
+          materialOverrides: obj.materialOverrides,
+          globalMaterials: globalMaterialsRaw,
+          materials,
+        }
+      );
+      const sig = JSON.stringify(discovered);
+      if (sig !== lastCountertopSigRef.current) {
+        lastCountertopSigRef.current = sig;
+        onCountertopSurfacesDiscoveredRef.current(obj.id, discovered);
+      }
+    }, [
+      isParametric,
+      evaluatedParametric,
+      groupReady,
+      slotMapsReady,
+      gltfVersion,
+      modelFitSize,
+      dimensions[0],
+      dimensions[1],
+      dimensions[2],
+      obj.id,
+      obj.modelId,
+      obj.objectProperties,
+      obj.countertopPartsOverride,
+      obj.materialOverrides,
+      objectSlotTypes,
+      slotTypesByModel,
+      materialTypes,
+      globalMaterialsRaw,
+      materials,
+    ]);
 
     useEffect(() => {
       const group = gltfRef.current;
@@ -994,10 +1282,12 @@ export function DesignObject3D({
     const [dragPreview, setDragPreview] = useState<{
         position: [number, number, number];
         rotation: number;
+        countertopSnap?: CountertopSnapMatch | null;
     } | null>(null);
     const dragPreviewRef = useRef<{
         position: [number, number, number];
         rotation: number;
+        countertopSnap?: CountertopSnapMatch | null;
     } | null>(null);
 
     const commitDragMove = useCallback(() => {
@@ -1149,6 +1439,10 @@ export function DesignObject3D({
             room3d,
             magnetEnabled,
             allObjects,
+            slotTypesByModel,
+            materialTypes,
+            globalMaterials: globalMaterialsRaw,
+            materials,
         };
 
         const result = computeDragMove(ctx, delta.x, delta.z, mouseX, mouseZ);
@@ -1161,6 +1455,7 @@ export function DesignObject3D({
         const nextMove = {
             position: [result.newX, result.newY, result.newZ] as [number, number, number],
             rotation: result.newRot,
+            countertopSnap: result.countertopSnap,
         };
         dragPreviewRef.current = nextMove;
         setDragPreview(nextMove);
@@ -1298,7 +1593,7 @@ export function DesignObject3D({
      const meshPosition: [number, number, number] = isFreeMode
          ? [
                origin[0] + initialPosition.current[0] + dimensions[0] / 2,
-               origin[1],
+               origin[1] + (movingBehaviour === 'countertop' ? initialPosition.current[1] : 0),
                origin[2] + initialPosition.current[2] + dimensions[2] / 2
            ]
          : [
@@ -1415,9 +1710,28 @@ export function DesignObject3D({
                              onPointerDown={(e) => {
                                  e.stopPropagation();
                                  if (isDraggingRef.current) return;
+                                 const initialSnap =
+                                     movingBehaviour === 'countertop'
+                                         ? resolveCountertopSnap({
+                                               fixtureId: obj.id,
+                                               targetPosition: [...position] as [number, number, number],
+                                               rotation: rotation || 0,
+                                               dimensions,
+                                               objectProperties: obj.objectProperties,
+                                               surfaces: collectSceneCountertopSurfaces({
+                                                   objectId: obj.id,
+                                                   allObjects,
+                                                   slotTypesByModel,
+                                                   materialTypes,
+                                                   globalMaterials: globalMaterialsRaw,
+                                                   materials,
+                                               }),
+                                           })
+                                         : undefined;
                                  const startMove = {
                                      position: [...position] as [number, number, number],
                                      rotation: rotation || 0,
+                                     countertopSnap: initialSnap,
                                  };
                                  isDraggingRef.current = true;
                                  dragPreviewRef.current = startMove;
@@ -1575,6 +1889,17 @@ export function DesignObject3D({
                      </group>
                  )}
             </group>
+
+            {isDragging && movingBehaviour === 'countertop' && !hideObject && (
+                <DragCutoutGuide3D
+                    origin={origin}
+                    position={effectivePosition}
+                    rotation={effectiveRotation}
+                    dimensions={dimensions}
+                    objectProperties={obj.objectProperties}
+                    snap={dragPreview?.countertopSnap}
+                />
+            )}
 
             {isDragging && onObjectEdited && (
                 <mesh

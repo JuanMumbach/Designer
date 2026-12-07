@@ -7,6 +7,7 @@ import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 import { Alert, Platform } from 'react-native';
 import { BudgetSettings, emptyBudgetSettings, ModelBudgetEntry, validateBudgetEntries, validateBudgetSettings } from './budget';
+import { CountertopPartOverride } from './countertopSurfaces';
 import { SavedView } from './currentProject';
 import { MaterialPart, validateMaterialParts } from './materialParts';
 
@@ -49,6 +50,7 @@ export interface ProjectInstance {
   backsplash?: import('@/components/DesignScreen/3dView/DesignObjects').CounterBacksplashConfig;
   selectedVariants?: Record<string, string | null>;
   parametricValues?: Record<string, number>;
+  countertopPartsOverride?: CountertopPartOverride;
 }
 
 export interface ProjectStateDTO {
@@ -156,6 +158,11 @@ export function serializeProjectState(
       ...(obj.parametricValues && Object.keys(obj.parametricValues).length > 0
         ? { parametricValues: obj.parametricValues }
         : {}),
+      ...(obj.countertopPartsOverride &&
+      ((obj.countertopPartsOverride.countertopParts?.length ?? 0) > 0 ||
+        (obj.countertopPartsOverride.excludedCountertopParts?.length ?? 0) > 0)
+        ? { countertopPartsOverride: obj.countertopPartsOverride }
+        : {}),
     })),
   };
 }
@@ -201,6 +208,22 @@ export async function deserializeProjectState(
       return Object.keys(clean).length > 0 ? clean : undefined;
     })();
 
+    const sanitizedCountertopOverride = (() => {
+      const raw = inst.countertopPartsOverride;
+      if (!raw || typeof raw !== 'object') return undefined;
+      const optIn = Array.isArray(raw.countertopParts)
+        ? raw.countertopParts.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).map((p) => p.trim())
+        : [];
+      const optOut = Array.isArray(raw.excludedCountertopParts)
+        ? raw.excludedCountertopParts.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).map((p) => p.trim())
+        : [];
+      if (optIn.length === 0 && optOut.length === 0) return undefined;
+      return {
+        ...(optIn.length > 0 ? { countertopParts: optIn } : {}),
+        ...(optOut.length > 0 ? { excludedCountertopParts: optOut } : {}),
+      };
+    })();
+
     return {
       ...(inst.materialParts !== undefined ? { materialParts: inst.materialParts } : {}),
       ...(inst.budgetEntries !== undefined ? { budgetEntries: inst.budgetEntries } : {}),
@@ -219,6 +242,7 @@ export async function deserializeProjectState(
       backsplash: inst.backsplash,
       selectedVariants: inst.selectedVariants,
       ...(sanitizedParametricValues ? { parametricValues: sanitizedParametricValues } : {}),
+      ...(sanitizedCountertopOverride ? { countertopPartsOverride: sanitizedCountertopOverride } : {}),
     };
   }));
 

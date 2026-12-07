@@ -5,7 +5,8 @@ import * as THREE from 'three';
 import DesignObjectsRenderer, { AppliedMaterial, DesignObject, GlobalMaterials } from "./3dView/DesignObjects";
 import Room3d, { Room3dProps, RoomOrigin } from "./3dView/Room3d";
 import { MaterialSlotInfo } from "../../services/materialSlots";
-import { ObjectMaterialType } from "../../services/api";
+import { LocalCountertopPartBounds } from "../../services/countertopSurfaces";
+import { MaterialMeta, MaterialType, ObjectMaterialType } from "../../services/api";
 import { COLORS } from "@/constants/theme";
 import {
   ThumbnailCaptureApi,
@@ -143,10 +144,13 @@ function SceneContent({
   draggingRef,
   onDragStateChange,
   onSlotsDiscovered,
+  onCountertopSurfacesDiscovered,
   globalMaterials,
   globalMaterialsRaw,
   materialDataById,
   slotTypesByModel,
+  materialTypes,
+  materials,
   typeToDesignSlot,
   activeMeasurementSide,
   onSelectMeasurement,
@@ -169,10 +173,13 @@ function SceneContent({
   draggingRef: React.MutableRefObject<number>,
   onDragStateChange?: (isDragging: boolean) => void,
   onSlotsDiscovered?: (id: string, slots: MaterialSlotInfo[]) => void,
+  onCountertopSurfacesDiscovered?: (id: string, surfaces: LocalCountertopPartBounds[]) => void,
   globalMaterials?: Record<string, AppliedMaterial>,
   globalMaterialsRaw?: GlobalMaterials,
   materialDataById?: Record<string, AppliedMaterial>,
   slotTypesByModel?: Record<string, ObjectMaterialType[]>,
+  materialTypes?: MaterialType[],
+  materials?: MaterialMeta[],
   typeToDesignSlot?: Record<string, string>,
   activeMeasurementSide?: import('./3dViewOverlay/EditMeasurementModal').MeasurementSide,
   onSelectMeasurement?: (object: DesignObject, side: import('./3dViewOverlay/EditMeasurementModal').MeasurementSide, currentValue: number) => void,
@@ -214,10 +221,13 @@ function SceneContent({
         allObjects={designObjects}
         onDragStateChange={onDragStateChange}
         onSlotsDiscovered={onSlotsDiscovered}
+        onCountertopSurfacesDiscovered={onCountertopSurfacesDiscovered}
         globalMaterials={globalMaterials}
         globalMaterialsRaw={globalMaterialsRaw}
         materialDataById={materialDataById}
         slotTypesByModel={slotTypesByModel}
+        materialTypes={materialTypes}
+        materials={materials}
         typeToDesignSlot={typeToDesignSlot}
         wallCulling={wallCulling}
         activeMeasurementSide={isFraming ? undefined : activeMeasurementSide}
@@ -246,10 +256,13 @@ export default function Design3dView({
   magnetEnabled,
   onDragStateChange,
   onSlotsDiscovered,
+  onCountertopSurfacesDiscovered,
   globalMaterials,
   globalMaterialsRaw,
   materialDataById,
   slotTypesByModel,
+  materialTypes,
+  materials,
   typeToDesignSlot,
   captureApi,
   activeMeasurementSide,
@@ -270,10 +283,13 @@ export default function Design3dView({
   magnetEnabled: boolean,
   onDragStateChange?: (isDragging: boolean) => void,
   onSlotsDiscovered?: (id: string, slots: MaterialSlotInfo[]) => void,
+  onCountertopSurfacesDiscovered?: (id: string, surfaces: LocalCountertopPartBounds[]) => void,
   globalMaterials?: Record<string, AppliedMaterial>,
   globalMaterialsRaw?: GlobalMaterials,
   materialDataById?: Record<string, AppliedMaterial>,
   slotTypesByModel?: Record<string, ObjectMaterialType[]>,
+  materialTypes?: MaterialType[],
+  materials?: MaterialMeta[],
   typeToDesignSlot?: Record<string, string>,
   captureApi?: ThumbnailCaptureApi,
   activeMeasurementSide?: import('./3dViewOverlay/EditMeasurementModal').MeasurementSide,
@@ -336,10 +352,13 @@ export default function Design3dView({
         draggingRef={isDragging}
         onDragStateChange={handleDragStateChange}
         onSlotsDiscovered={onSlotsDiscovered}
+        onCountertopSurfacesDiscovered={onCountertopSurfacesDiscovered}
         globalMaterials={globalMaterials}
         globalMaterialsRaw={globalMaterialsRaw}
         materialDataById={materialDataById}
         slotTypesByModel={slotTypesByModel}
+        materialTypes={materialTypes}
+        materials={materials}
         typeToDesignSlot={typeToDesignSlot}
         activeMeasurementSide={activeMeasurementSide}
         onSelectMeasurement={onSelectMeasurement}

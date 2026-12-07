@@ -20,6 +20,7 @@ import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, Text, View }
 import { useCurrentProject } from "../services/currentProject";
 import { collectDefaultGlobalMaterials, designMaterialsConfig, normalizeTypeName, resolveMaterialValue } from "../services/designMaterialDefaults";
 import { MaterialSlotInfo } from "../services/materialSlots";
+import { CountertopPartOverride, LocalCountertopPartBounds } from "../services/countertopSurfaces";
 import {
   createThumbnailCaptureApi,
   ThumbnailCaptureApi,
@@ -99,11 +100,26 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
           template.objectProperties?.defaultVariants ?? obj.objectProperties?.defaultVariants;
         const nextGeometryType =
           template.objectProperties?.geometryType ?? obj.objectProperties?.geometryType;
+        const nextMovingBehaviour =
+          template.objectProperties?.movingBehaviour ?? obj.objectProperties?.movingBehaviour;
+        const nextMountType =
+          template.objectProperties?.mountType ?? obj.objectProperties?.mountType;
+        const nextCutout =
+          template.objectProperties?.cutout ?? obj.objectProperties?.cutout;
+        const nextCountertopParts =
+          template.objectProperties?.countertopParts ?? obj.objectProperties?.countertopParts;
+        const nextExcludedParts =
+          template.objectProperties?.excludedCountertopParts ?? obj.objectProperties?.excludedCountertopParts;
         if (
           nextModelUrl === obj.modelUrl &&
           nextVariants === obj.variants &&
           nextDefaultVariants === obj.objectProperties?.defaultVariants &&
-          nextGeometryType === obj.objectProperties?.geometryType
+          nextGeometryType === obj.objectProperties?.geometryType &&
+          nextMovingBehaviour === obj.objectProperties?.movingBehaviour &&
+          nextMountType === obj.objectProperties?.mountType &&
+          JSON.stringify(nextCutout) === JSON.stringify(obj.objectProperties?.cutout) &&
+          JSON.stringify(nextCountertopParts) === JSON.stringify(obj.objectProperties?.countertopParts) &&
+          JSON.stringify(nextExcludedParts) === JSON.stringify(obj.objectProperties?.excludedCountertopParts)
         ) {
           return obj;
         }
@@ -112,14 +128,16 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
           ...obj,
           modelUrl: nextModelUrl,
           variants: nextVariants,
-          objectProperties:
-            nextDefaultVariants !== undefined || nextGeometryType !== undefined
-              ? {
-                  ...(obj.objectProperties ?? {}),
-                  ...(nextDefaultVariants !== undefined ? { defaultVariants: nextDefaultVariants } : {}),
-                  ...(nextGeometryType !== undefined ? { geometryType: nextGeometryType } : {}),
-                }
-              : obj.objectProperties,
+          objectProperties: {
+            ...(obj.objectProperties ?? {}),
+            ...(nextDefaultVariants !== undefined ? { defaultVariants: nextDefaultVariants } : {}),
+            ...(nextGeometryType !== undefined ? { geometryType: nextGeometryType } : {}),
+            ...(nextMovingBehaviour !== undefined ? { movingBehaviour: nextMovingBehaviour } : {}),
+            ...(nextMountType !== undefined ? { mountType: nextMountType } : {}),
+            ...(nextCutout !== undefined ? { cutout: nextCutout } : {}),
+            ...(nextCountertopParts !== undefined ? { countertopParts: nextCountertopParts } : {}),
+            ...(nextExcludedParts !== undefined ? { excludedCountertopParts: nextExcludedParts } : {}),
+          },
         };
       });
       return anyChanged ? next : prev;
@@ -360,15 +378,24 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
       const template =
         objectTemplates.find(t => t.id === obj.modelId && t.version === obj.version) ??
         objectTemplates.find(t => t.id === obj.modelId);
-      if (template?.variants) {
+      if (template?.variants || template?.objectProperties) {
         const mergedProps = {
+          ...(template.objectProperties ?? {}),
           ...(obj.objectProperties ?? {}),
           ...(template.objectProperties?.geometryType ? { geometryType: template.objectProperties.geometryType } : {}),
           ...(template.objectProperties?.defaultVariants ? { defaultVariants: template.objectProperties.defaultVariants } : {}),
+          ...(template.objectProperties?.mountType ? { mountType: template.objectProperties.mountType } : {}),
+          ...(template.objectProperties?.cutout ? { cutout: template.objectProperties.cutout } : {}),
+          ...(template.objectProperties?.countertopParts ? { countertopParts: template.objectProperties.countertopParts } : {}),
+          ...(template.objectProperties?.excludedCountertopParts ? { excludedCountertopParts: template.objectProperties.excludedCountertopParts } : {}),
         };
         const nextObj = stripSeededHandleDefaults(
-          { ...obj, variants: template.variants, objectProperties: Object.keys(mergedProps).length > 0 ? mergedProps : obj.objectProperties },
-          template.variants,
+          {
+            ...obj,
+            ...(template.variants ? { variants: template.variants } : {}),
+            objectProperties: Object.keys(mergedProps).length > 0 ? mergedProps : obj.objectProperties,
+          },
+          template.variants ?? obj.variants,
           mergedProps?.defaultVariants
         );
         return sanitizeParametricInstance(nextObj);
@@ -377,14 +404,23 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
         const v = await getObjectVersionOfflineFirst(obj.modelId, obj.version);
         const parsedProps = parseObjectProperties(v?.objectProperties);
         const mergedProps = {
+          ...(parsedProps ?? {}),
           ...(obj.objectProperties ?? {}),
           ...(parsedProps?.geometryType ? { geometryType: parsedProps.geometryType } : {}),
           ...(parsedProps?.defaultVariants ? { defaultVariants: parsedProps.defaultVariants } : {}),
+          ...(parsedProps?.mountType ? { mountType: parsedProps.mountType } : {}),
+          ...(parsedProps?.cutout ? { cutout: parsedProps.cutout } : {}),
+          ...(parsedProps?.countertopParts ? { countertopParts: parsedProps.countertopParts } : {}),
+          ...(parsedProps?.excludedCountertopParts ? { excludedCountertopParts: parsedProps.excludedCountertopParts } : {}),
         };
-        if (v?.variants) {
+        if (v?.variants || Object.keys(mergedProps).length > 0) {
           const nextObj = stripSeededHandleDefaults(
-            { ...obj, variants: v.variants, objectProperties: Object.keys(mergedProps).length > 0 ? mergedProps : obj.objectProperties },
-            v.variants,
+            {
+              ...obj,
+              ...(v?.variants ? { variants: v.variants } : {}),
+              objectProperties: Object.keys(mergedProps).length > 0 ? mergedProps : obj.objectProperties,
+            },
+            v?.variants ?? obj.variants,
             mergedProps?.defaultVariants
           );
           return sanitizeParametricInstance(nextObj);
@@ -822,7 +858,7 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
     setMovingObject(newObject);
   };
 
-  const handleObjectEdited = (id: string, updates: { name: string, position: [number, number, number], rotation?: number, materialOverrides?: MaterialOverrides, hidden?: boolean, dimensions?: [number, number, number], selectedVariants?: Record<string, string | null>, parametricValues?: Record<string, number> }) => {
+  const handleObjectEdited = (id: string, updates: { name: string, position: [number, number, number], rotation?: number, materialOverrides?: MaterialOverrides, hidden?: boolean, dimensions?: [number, number, number], selectedVariants?: Record<string, string | null>, parametricValues?: Record<string, number>, countertopPartsOverride?: CountertopPartOverride }) => {
     setDesignObjects(prev => prev.map(obj =>
       obj.id === id ? {
         ...obj,
@@ -834,6 +870,7 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
         ...(updates.dimensions !== undefined && { dimensions: updates.dimensions }),
         ...(updates.selectedVariants !== undefined && { selectedVariants: updates.selectedVariants }),
         ...(updates.parametricValues !== undefined && { parametricValues: updates.parametricValues }),
+        ...(updates.countertopPartsOverride !== undefined && { countertopPartsOverride: updates.countertopPartsOverride }),
       } : obj
     ));
     setMovingObject(prev => prev && prev.id === id ? {
@@ -846,6 +883,7 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
       ...(updates.dimensions !== undefined && { dimensions: updates.dimensions }),
       ...(updates.selectedVariants !== undefined && { selectedVariants: updates.selectedVariants }),
       ...(updates.parametricValues !== undefined && { parametricValues: updates.parametricValues }),
+      ...(updates.countertopPartsOverride !== undefined && { countertopPartsOverride: updates.countertopPartsOverride }),
     } : prev);
   };
 
@@ -960,6 +998,21 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
     }));
   };
 
+  const handleCountertopSurfacesDiscovered = useCallback((id: string, surfaces: LocalCountertopPartBounds[]) => {
+    setDesignObjects(prev => {
+      let changed = false;
+      const next = prev.map(obj => {
+        if (obj.id !== id) return obj;
+        if (JSON.stringify(obj.countertopSurfaces ?? []) === JSON.stringify(surfaces)) {
+          return obj;
+        }
+        changed = true;
+        return { ...obj, countertopSurfaces: surfaces };
+      });
+      return changed ? next : prev;
+    });
+  }, []);
+
   if (modelsLoading || materialsLoading) {
     return (
       <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
@@ -993,10 +1046,13 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
         magnetEnabled={magnetEnabled}
         onDragStateChange={setIsDraggingObject}
         onSlotsDiscovered={handleSlotsDiscovered}
+        onCountertopSurfacesDiscovered={handleCountertopSurfacesDiscovered}
         globalMaterials={resolvedGlobalMaterials}
         globalMaterialsRaw={globalMaterials}
         materialDataById={materialDataById}
         slotTypesByModel={slotTypesByModel}
+        materialTypes={materialTypes}
+        materials={materials}
         typeToDesignSlot={typeToDesignSlot}
         captureApi={captureApi}
         activeMeasurementSide={activeMeasurementEdit?.side}

@@ -1,9 +1,17 @@
-import { Billboard, Box, Gltf, ScreenSizer } from '@react-three/drei/native';
+import { Billboard, Box, Gltf, Line, ScreenSizer } from '@react-three/drei/native';
 import { Canvas, useFrame } from '@react-three/fiber';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Platform, StyleSheet, View } from 'react-native';
 import * as THREE from 'three';
 import PreviewEnvironment from '../PreviewScene';
+import { CountertopCutoutSpec, CountertopMountType } from '../../../services/api';
+import { sanitizeCutoutSpec } from '../../../services/countertopSurfaces';
+import {
+  createCutoutGuideVolumeGeometry,
+  createCutoutOutlinePoints,
+  resolvePreviewCutoutElevation,
+} from '../../../services/cutoutGuideGeometry';
+import { sanitizeNodeName } from '../../../services/glbParts';
 import {
   ThumbnailCaptureApi,
   ThumbnailCaptureHost,
@@ -333,11 +341,13 @@ function SlotFlash({
   groupRef,
   maps,
   highlightSlot,
+  highlightPartIdentifier,
   resetRef,
 }: {
   groupRef: React.RefObject<THREE.Group | null>;
   maps: SlotIndexMaps | null;
   highlightSlot: number | null;
+  highlightPartIdentifier?: string | null;
   resetRef?: { current: (() => void) | null };
 }) {
   const originalsRef = useRef<Map<THREE.MeshStandardMaterial, THREE.Color>>(new Map());
@@ -358,18 +368,27 @@ function SlotFlash({
   }, [resetRef]);
 
   useEffect(() => {
-    if (highlightSlot === null || highlightSlot === undefined) {
+    const hasSlot = highlightSlot !== null && highlightSlot !== undefined;
+    const hasPart = Boolean(highlightPartIdentifier && highlightPartIdentifier.trim());
+    if (!hasSlot && !hasPart) {
       restoreMaterials(animRef.current, originalsRef.current);
       animRef.current = null;
       return;
     }
     const group = groupRef.current;
-    if (!group || !maps) return;
+    if (!group) return;
 
+    const targetId = hasPart ? sanitizeNodeName(highlightPartIdentifier!.trim()) : '';
     const meshes: THREE.Mesh[] = [];
     group.traverse((child) => {
       if (child instanceof THREE.Mesh && child.material) {
-        if (resolveMeshSlot(child, maps) === highlightSlot) {
+        if (hasPart) {
+          const meshName = sanitizeNodeName(child.name || '');
+          const parentName = sanitizeNodeName(child.parent?.name || '');
+          if (meshName === targetId || parentName === targetId || (targetId && meshName.startsWith(`${targetId}_`))) {
+            meshes.push(child);
+          }
+        } else if (hasSlot && maps && resolveMeshSlot(child, maps) === highlightSlot) {
           meshes.push(child);
         }
       }
@@ -384,7 +403,7 @@ function SlotFlash({
     }
     restoreMaterials(animRef.current, originalsRef.current);
     animRef.current = { start: performance.now(), materials };
-  }, [highlightSlot, groupRef, maps]);
+  }, [highlightSlot, highlightPartIdentifier, groupRef, maps]);
 
   useFrame(() => {
     const anim = animRef.current;
@@ -414,9 +433,137 @@ function SlotFlash({
   return null;
 }
 
+export interface CutoutPreviewConfig {
+  mountType: CountertopMountType;
+  cutout: CountertopCutoutSpec;
+  targetDimensions?: [number, number, number];
+}
+
+function CutoutGuideVolume3D({
+  config,
+  modelBounds,
+}: {
+  config: CutoutPreviewConfig;
+  modelBounds: { min: [number, number, number]; max: [number, number, number] } | null;
+}) {
+  const spec = useMemo(
+    () => sanitizeCutoutSpec(config.cutout, config.targetDimensions),
+    [config.cutout, config.targetDimensions]
+  );
+
+  const placement = useMemo(() => {
+    if (!spec) return null;
+    const rawSizeX = modelBounds ? Math.max(0.001, modelBounds.max[0] - modelBounds.min[0]) : 1;
+    const rawSizeY = modelBounds ? Math.max(0.001, modelBounds.max[1] - modelBounds.min[1]) : 1;
+    const rawSizeZ = modelBounds ? Math.max(0.001, modelBounds.max[2] - modelBounds.min[2]) : 1;
+
+    const targetDims = config.targetDimensions;
+    const scaleX =
+      targetDims && targetDims[0] > 0 && modelBounds ? rawSizeX / targetDims[0] : 1;
+    const scaleY =
+      targetDims && targetDims[1] > 0 && modelBounds ? rawSizeY / targetDims[1] : 1;
+    const scaleZ =
+      targetDims && targetDims[2] > 0 && modelBounds ? rawSizeZ / targetDims[2] : 1;
+
+    const scaledSpec: CountertopCutoutSpec = {
+      ...spec,
+      width: spec.width * scaleX,
+      depth: (spec.shape === 'circle' ? spec.width : spec.depth) * scaleZ,
+      cornerRadius:
+        spec.cornerRadius !== undefined
+          ? spec.cornerRadius * Math.min(scaleX, scaleZ)
+          : undefined,
+    };
+
+    const centerX = modelBounds
+      ? (modelBounds.min[0] + modelBounds.max[0]) / 2 + (spec.offsetX ?? 0) * scaleX
+      : (spec.offsetX ?? 0);
+    const centerZ = modelBounds
+      ? (modelBounds.min[2] + modelBounds.max[2]) / 2 - (spec.offsetZ ?? 0) * scaleZ
+      : -(spec.offsetZ ?? 0);
+
+    const minY = modelBounds ? modelBounds.min[1] : 0;
+    const maxY = modelBounds ? modelBounds.max[1] : 0.2;
+    const guideThickness = Math.max(0.015, 0.035 * scaleY);
+    const baseY = resolvePreviewCutoutElevation(config.mountType, minY, maxY, guideThickness);
+
+    const volumeGeo = createCutoutGuideVolumeGeometry(scaledSpec, guideThickness);
+    const outlinePoints = createCutoutOutlinePoints(
+      scaledSpec.shape,
+      scaledSpec.width,
+      scaledSpec.depth,
+      scaledSpec.cornerRadius ?? 0
+    );
+
+    const slabMargin = Math.max(scaledSpec.width, scaledSpec.depth) * 0.28 + 0.06;
+    const slabW = scaledSpec.width + slabMargin * 2;
+    const slabD = scaledSpec.depth + slabMargin * 2;
+
+    return {
+      centerX,
+      centerZ,
+      baseY,
+      guideThickness,
+      volumeGeo,
+      outlinePoints,
+      slabW,
+      slabD,
+    };
+  }, [spec, modelBounds, config.targetDimensions, config.mountType]);
+
+  useEffect(() => {
+    return () => {
+      placement?.volumeGeo.dispose();
+    };
+  }, [placement]);
+
+  if (!placement) return null;
+
+  return (
+    <group position={[placement.centerX, placement.baseY, placement.centerZ]}>
+      <mesh position={[0, placement.guideThickness / 2, 0]} renderOrder={940}>
+        <boxGeometry args={[placement.slabW, placement.guideThickness, placement.slabD]} />
+        <meshStandardMaterial
+          color="#94a3b8"
+          transparent
+          opacity={0.18}
+          depthWrite={false}
+          side={THREE.DoubleSide}
+        />
+      </mesh>
+      <mesh geometry={placement.volumeGeo} renderOrder={950}>
+        <meshStandardMaterial
+          color="#2563eb"
+          emissive="#1d4ed8"
+          emissiveIntensity={0.35}
+          transparent
+          opacity={0.42}
+          depthWrite={false}
+          side={THREE.DoubleSide}
+        />
+      </mesh>
+      <Line
+        points={placement.outlinePoints}
+        position={[0, placement.guideThickness + 0.001, 0]}
+        color="#1d4ed8"
+        lineWidth={2.5}
+        depthTest={false}
+      />
+      <Line
+        points={placement.outlinePoints}
+        position={[0, -0.001, 0]}
+        color="#2563eb"
+        lineWidth={1.5}
+        depthTest={false}
+      />
+    </group>
+  );
+}
+
 export default function ObjectPreview({
   uri: baseUri,
   highlightSlot,
+  highlightPartIdentifier,
   captureApi,
   slotTextures,
   onReadyChange,
@@ -425,9 +572,11 @@ export default function ObjectPreview({
   defaultVariants,
   selectedVariants,
   parametricPreview,
+  cutoutPreview,
 }: {
   uri: string | null;
   highlightSlot?: number | null;
+  highlightPartIdentifier?: string | null;
   captureApi?: ThumbnailCaptureApi;
   slotTextures?: Record<number, AppliedMaterial>;
   onReadyChange?: (ready: boolean) => void;
@@ -439,6 +588,7 @@ export default function ObjectPreview({
     definition: ParametricModelDefinition;
     values?: Record<string, number>;
   } | null;
+  cutoutPreview?: CutoutPreviewConfig | null;
 }) {
   const activeVariants = useMemo(() => {
     if (!variants || variants.length === 0) return [];
@@ -472,6 +622,10 @@ export default function ObjectPreview({
   const [maps, setMaps] = useState<SlotIndexMaps | null>(null);
   const [texturesReady, setTexturesReady] = useState(false);
   const [modelCenter, setModelCenter] = useState<[number, number, number]>([0, 0.25, 0]);
+  const [modelBounds, setModelBounds] = useState<{
+    min: [number, number, number];
+    max: [number, number, number];
+  } | null>(null);
   const [parametricSceneVersion, setParametricSceneVersion] = useState(0);
 
   const meshOriginalMaterialsRef = useRef<WeakMap<THREE.Mesh, THREE.Material>>(new WeakMap());
@@ -599,6 +753,7 @@ export default function ObjectPreview({
     setTexturesReady(false);
     gltfGroupRef.current = null;
     setMaps(null);
+    setModelBounds(null);
     originalMaterialsRef.current.clear();
   }, [uri, isParametric]);
 
@@ -644,6 +799,12 @@ export default function ObjectPreview({
     modelDimensionsRef.current = [size.x || 1, size.y || 1, size.z || 1];
     if (!box.isEmpty()) {
       setModelCenter([center.x, center.y, center.z]);
+      setModelBounds({
+        min: [box.min.x, box.min.y, box.min.z],
+        max: [box.max.x, box.max.y, box.max.z],
+      });
+    } else {
+      setModelBounds(null);
     }
 
     setGltfLoaded(true);
@@ -871,8 +1032,12 @@ export default function ObjectPreview({
             groupRef={gltfGroupRef}
             maps={highlightMaps}
             highlightSlot={highlightSlot ?? null}
+            highlightPartIdentifier={highlightPartIdentifier ?? null}
             resetRef={flashResetRef}
           />
+          {cutoutPreview && !isParametric && (
+            <CutoutGuideVolume3D config={cutoutPreview} modelBounds={modelBounds} />
+          )}
           {captureApi && (
             <ThumbnailCaptureHost
               captureApi={captureApi}

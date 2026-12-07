@@ -116,6 +116,8 @@ export function buildParametricSceneGroup(evaluated: EvaluatedParametricModel): 
     mesh.userData = {
       materialSlot: board.materialSlot,
       boardId: board.id,
+      sourceBoardId: board.sourceId,
+      ...(typeof board.isCountertop === 'boolean' ? { isCountertop: board.isCountertop } : {}),
     };
     group.add(mesh);
   }

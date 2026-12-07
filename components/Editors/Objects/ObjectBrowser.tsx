@@ -32,7 +32,7 @@ import {
   updateObject,
 } from '../../../services/api';
 import ObjectEditor, { ObjectFormData } from './ObjectEditor';
-import ObjectPreview from './ObjectPreview';
+import ObjectPreview, { CutoutPreviewConfig } from './ObjectPreview';
 import SlotAssignmentPanel, { SlotDraft } from './SlotAssignmentPanel';
 import CatalogueView, { CatalogueGroup, InspectorRow } from '../../Catalogue/CatalogueView';
 import CategoryManagerPanel from '../CategoryManagerPanel';
@@ -128,6 +128,8 @@ export default function ObjectBrowser({
   const [previewUri, setPreviewUri] = useState<string | null>(null);
   const [previewVariants, setPreviewVariants] = useState<ObjectVariant[]>([]);
   const [highlightSlot, setHighlightSlot] = useState<number | null>(null);
+  const [highlightPartIdentifier, setHighlightPartIdentifier] = useState<string | null>(null);
+  const [cutoutPreview, setCutoutPreview] = useState<CutoutPreviewConfig | null>(null);
   const [pendingSlotAssignment, setPendingSlotAssignment] =
     useState<SlotAssignmentRequest | null>(null);
   const [slotTextures, setSlotTextures] = useState<
@@ -207,6 +209,8 @@ export default function ObjectBrowser({
     setEditingObjectVersion(null);
     setEditingDataFailed(false);
     setHighlightSlot(null);
+    setHighlightPartIdentifier(null);
+    setCutoutPreview(null);
     if (editingObject) {
       fetchObjectVersion(editingObject.id).then((data) => {
         if (!active) return;
@@ -328,6 +332,8 @@ export default function ObjectBrowser({
       setPendingSlotAssignment(request);
       setSlotTextures(null);
       setHighlightSlot(null);
+      setHighlightPartIdentifier(null);
+      setCutoutPreview(null);
       return { slotAssignment: request };
     }
 
@@ -462,6 +468,8 @@ export default function ObjectBrowser({
     setPreviewUri(null);
     setParametricPreview(null);
     setPreviewVariants([]);
+    setHighlightPartIdentifier(null);
+    setCutoutPreview(null);
   };
 
   const isActive = !!editingObject || showCreator || !!pendingSlotAssignment;
@@ -578,7 +586,14 @@ export default function ObjectBrowser({
         categories={categories}
         materialTypes={materialTypes}
         objectId={editingObject?.id}
-        onHighlightSlot={setHighlightSlot}
+        onHighlightSlot={(slot) => {
+          setHighlightPartIdentifier(null);
+          setHighlightSlot(slot);
+        }}
+        onHighlightPart={(partId) => {
+          setHighlightSlot(null);
+          setHighlightPartIdentifier(partId);
+        }}
         onRegenerateThumbnail={
           editingObject ? handleRegenerateThumbnail : undefined
         }
@@ -588,6 +603,7 @@ export default function ObjectBrowser({
         onPreviewUriChange={(uri) => setPreviewUri(uri)}
         onPreviewVariantsChange={setPreviewVariants}
         onParametricPreviewChange={setParametricPreview}
+        onCutoutPreviewChange={setCutoutPreview}
       />
     );
   };
@@ -597,8 +613,10 @@ export default function ObjectBrowser({
       <ObjectPreview
         uri={previewUri}
         parametricPreview={parametricPreview}
+        cutoutPreview={cutoutPreview}
         variants={previewVariants}
         highlightSlot={highlightSlot}
+        highlightPartIdentifier={highlightPartIdentifier}
         captureApi={captureApi}
         slotTextures={slotTextures ?? undefined}
         onReadyChange={handlePreviewReady}

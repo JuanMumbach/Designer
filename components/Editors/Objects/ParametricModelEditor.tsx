@@ -7,6 +7,8 @@ import {
   View,
 } from 'react-native';
 import { COLORS, RADII } from '../../../constants/theme';
+import { MaterialType, ObjectMaterialType } from '../../../services/api';
+import { resolveIsSlotDefaultCountertop } from '../../../services/countertopSurfaces';
 import { evaluateMeasureValue } from '../../../services/parametricExpression';
 import {
   evaluateParametricModel,
@@ -29,6 +31,8 @@ interface ParametricModelEditorProps {
   onChange: (next: ParametricModelDefinition) => void;
   onPreviewValuesChange: (next: Record<string, number>) => void;
   onHighlightSlot?: (slot: number | null) => void;
+  slotTypes?: ObjectMaterialType[];
+  materialTypes?: MaterialType[];
   disabled?: boolean;
 }
 
@@ -72,6 +76,8 @@ export default function ParametricModelEditor({
   onChange,
   onPreviewValuesChange,
   onHighlightSlot,
+  slotTypes,
+  materialTypes,
   disabled,
 }: ParametricModelEditorProps) {
   const [expandedBoardId, setExpandedBoardId] = useState<string | null>(
@@ -686,6 +692,62 @@ export default function ParametricModelEditor({
                     value={board.includeInCutList !== false}
                     onValueChange={(val) => updateBoard(board.id, { includeInCutList: val })}
                   />
+
+                  <View style={formStyles.field}>
+                    <Text style={styles.subLabel}>Superficie de mesada (recortable para anafes/bachas)</Text>
+                    <View style={formStyles.chipRow}>
+                      {[
+                        {
+                          key: 'auto' as const,
+                          label: `Auto (${
+                            resolveIsSlotDefaultCountertop(board.materialSlot, {
+                              slotTypes,
+                              materialTypes,
+                              slotDisplayName: allSlots.find((s) => s.slot === board.materialSlot)?.name,
+                            })
+                              ? 'Mesada'
+                              : 'No'
+                          })`,
+                        },
+                        { key: 'yes' as const, label: 'Sí (mesada)' },
+                        { key: 'no' as const, label: 'No' },
+                      ].map((opt) => {
+                        const currentKey =
+                          board.isCountertop === true
+                            ? 'yes'
+                            : board.isCountertop === false
+                              ? 'no'
+                              : 'auto';
+                        const active = currentKey === opt.key;
+                        return (
+                          <Pressable
+                            key={opt.key}
+                            style={[formStyles.chip, active && formStyles.chipActive]}
+                            onPress={() => {
+                              const nextVal =
+                                opt.key === 'yes' ? true : opt.key === 'no' ? false : undefined;
+                              const nextBoards = definition.boards.map((b) => {
+                                if (b.id !== board.id) return b;
+                                const copy = { ...b };
+                                if (nextVal === undefined) {
+                                  delete copy.isCountertop;
+                                } else {
+                                  copy.isCountertop = nextVal;
+                                }
+                                return copy;
+                              });
+                              onChange({ ...definition, boards: nextBoards });
+                            }}
+                            disabled={disabled}
+                          >
+                            <Text style={[formStyles.chipText, active && formStyles.chipTextActive]}>
+                              {opt.label}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
 
                   {bErrors.length > 0 && (
                     <View style={styles.boardErrorBox}>

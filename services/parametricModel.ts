@@ -37,6 +37,7 @@ export interface ParametricBoard {
   materialSlot: number;
   grain?: GrainOrientation;
   includeInCutList?: boolean;
+  isCountertop?: boolean;
   visibleWhen?: string;
   repeat?: {
     count: MeasureValue;
@@ -73,6 +74,7 @@ export interface EvaluatedParametricBoard {
   materialSlot: number;
   grain: GrainOrientation;
   includeInCutList: boolean;
+  isCountertop?: boolean;
 }
 
 export interface EvaluatedParametricModel {
@@ -318,6 +320,7 @@ export function evaluateParametricModel(
         materialSlot: Number.isInteger(board.materialSlot) && board.materialSlot >= 0 ? board.materialSlot : 0,
         grain: board.grain ?? 'auto',
         includeInCutList: board.includeInCutList !== false,
+        ...(typeof board.isCountertop === 'boolean' ? { isCountertop: board.isCountertop } : {}),
       });
     }
   }
@@ -678,6 +681,7 @@ export function parseParametricDefinitionJson(raw: unknown): ParametricModelDefi
         materialSlot: typeof b.materialSlot === 'number' && Number.isInteger(b.materialSlot) ? b.materialSlot : 0,
         grain,
         includeInCutList: b.includeInCutList !== false,
+        ...(typeof b.isCountertop === 'boolean' ? { isCountertop: b.isCountertop } : {}),
         ...(typeof b.visibleWhen === 'string' && b.visibleWhen.trim() ? { visibleWhen: b.visibleWhen.trim() } : {}),
         ...(rawRepeat
           ? {

@@ -282,11 +282,28 @@ export interface ObjectCategory {
   parentCategoryId: string | null;
   parentCategory?: ObjectCategory | null;
 }
+export type MovingBehaviour = 'counter' | 'cupboard' | 'countertop' | 'free';
+export type CountertopMountType = 'top-mount' | 'under-mount';
+export type CountertopCutoutShape = 'rect' | 'roundedRect' | 'circle';
+
+export interface CountertopCutoutSpec {
+  shape: CountertopCutoutShape;
+  width: number;
+  depth: number;
+  cornerRadius?: number;
+  offsetX?: number;
+  offsetZ?: number;
+}
+
 export interface ObjectProperties {
   geometryType?: 'glb' | 'parametric';
-  movingBehaviour?: 'counter' | 'cupboard' | 'free';
+  movingBehaviour?: MovingBehaviour;
   height?: number;
   defaultVariants?: Record<string, string | null>;
+  countertopParts?: string[];
+  excludedCountertopParts?: string[];
+  mountType?: CountertopMountType;
+  cutout?: CountertopCutoutSpec;
 }
 
 export interface ObjectVersion {
