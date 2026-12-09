@@ -12,6 +12,7 @@ export interface ObjectDistances {
   leftDistance: number | null;
   rightDistance: number | null;
   floorDistance: number | null;
+  backDistance: number | null;
   leftReferenceEdge: number | null;
   rightReferenceEdge: number | null;
 }
@@ -181,10 +182,24 @@ export function calculateObjectMeasurements(
     floorDistance = objY;
   }
 
+  let backDistance: number | null = null;
+  if (object.objectProperties?.movingBehaviour === 'countertop') {
+    if (isBackWall) {
+      backDistance = Math.max(0, objZ);
+    } else if (isLeftWall) {
+      backDistance = Math.max(0, objX);
+    } else if (isRightWall) {
+      backDistance = Math.max(0, room3d.width - objX);
+    } else {
+      backDistance = Math.max(0, objZ);
+    }
+  }
+
   return {
     leftDistance,
     rightDistance,
     floorDistance,
+    backDistance,
     leftReferenceEdge,
     rightReferenceEdge,
   };
@@ -200,17 +215,31 @@ export function computeNewPositionFromMeasurement(
   const clampedDistance = Math.max(0, newDistance);
   const { position, dimensions, rotation = 0 } = object;
   const [objX, objY, objZ] = position;
-  const [objWidth, objHeight] = dimensions;
+  const [objWidth, objHeight, objDepth] = dimensions;
 
   if (side === 'floor') {
     const maxY = Math.max(0, room3d.height - objHeight);
     return [objX, Math.min(maxY, clampedDistance), objZ];
   }
 
-  const distances = calculateObjectMeasurements(object, allObjects, room3d);
   const isBackWall = Math.abs(rotation) < EPSILON;
   const isLeftWall = Math.abs(rotation - Math.PI / 2) < EPSILON;
   const isRightWall = Math.abs(rotation + Math.PI / 2) < EPSILON;
+
+  if (side === 'back') {
+    if (isLeftWall) {
+      const maxX = Math.max(0, room3d.width - objDepth);
+      return [Math.min(maxX, clampedDistance), objY, objZ];
+    }
+    if (isRightWall) {
+      const maxX = Math.max(0, room3d.width - objDepth);
+      return [room3d.width - Math.min(maxX, clampedDistance), objY, objZ];
+    }
+    const maxZ = Math.max(0, room3d.depth - objDepth);
+    return [objX, objY, Math.min(maxZ, clampedDistance)];
+  }
+
+  const distances = calculateObjectMeasurements(object, allObjects, room3d);
 
   if (isBackWall) {
     let targetX = objX;
@@ -404,7 +433,7 @@ export default function ObjectMeasurements3D({
   const [, objY] = position;
   const [objWidth, objHeight] = dimensions;
 
-  const { leftDistance, rightDistance, floorDistance } = calculateObjectMeasurements(
+  const { leftDistance, rightDistance, floorDistance, backDistance } = calculateObjectMeasurements(
     object,
     allObjects,
     room3d
@@ -562,6 +591,65 @@ export default function ObjectMeasurements3D({
         onSelect={() => onSelectMeasurement?.('floor', floorDistance)}
       />
     );
+  }
+
+  if (backDistance !== null) {
+    const lineColor = activeSide === 'back' ? COLORS.primary : 'black';
+    const localTopY = objHeight;
+
+    if (backDistance >= MIN_VISIBLE_DISTANCE) {
+      measurementElements.push(
+        <Line
+          key="back-main"
+          points={[
+            [localObjCenterX, localTopY, 0],
+            [localObjCenterX, localTopY, -backDistance],
+          ]}
+          lineWidth={2}
+          color={lineColor}
+          depthTest={false}
+        />,
+        <Line
+          key="back-tick-near"
+          points={[
+            [localObjCenterX - 0.1, localTopY, 0],
+            [localObjCenterX + 0.1, localTopY, 0],
+          ]}
+          lineWidth={1}
+          color={lineColor}
+          depthTest={false}
+        />,
+        <Line
+          key="back-tick-far"
+          points={[
+            [localObjCenterX - 0.1, localTopY, -backDistance],
+            [localObjCenterX + 0.1, localTopY, -backDistance],
+          ]}
+          lineWidth={1}
+          color={lineColor}
+          depthTest={false}
+        />,
+        <InteractiveMeasurementBadge
+          key="back-label"
+          position={[localObjCenterX, localTopY + textOffsetY, -backDistance / 2]}
+          value={backDistance}
+          isActive={activeSide === 'back'}
+          isDragging={isDragging}
+          onSelect={() => onSelectMeasurement?.('back', backDistance)}
+        />
+      );
+    } else {
+      measurementElements.push(
+        <InteractiveMeasurementBadge
+          key="back-label"
+          position={[localObjCenterX, localTopY + textOffsetY, 0]}
+          value={backDistance}
+          isActive={activeSide === 'back'}
+          isDragging={isDragging}
+          onSelect={() => onSelectMeasurement?.('back', backDistance)}
+        />
+      );
+    }
   }
 
   return <>{measurementElements}</>;

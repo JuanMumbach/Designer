@@ -265,9 +265,17 @@ export function countertopMove(
   targetZ: number
 ): MoveResult {
   const currentRot = ctx.objectRotation || 0;
+  const cos = Math.cos(currentRot);
+  const sin = Math.sin(currentRot);
+  const deltaX = targetX - ctx.initialPosition[0];
+  const deltaZ = targetZ - ctx.initialPosition[2];
+  const localDeltaX = deltaX * cos - deltaZ * sin;
+  const constrainedTargetX = ctx.initialPosition[0] + localDeltaX * cos;
+  const constrainedTargetZ = ctx.initialPosition[2] - localDeltaX * sin;
+
   const [clampedX, clampedZ] = clampRotatedPositionToRoom(
-    targetX,
-    targetZ,
+    constrainedTargetX,
+    constrainedTargetZ,
     currentRot,
     ctx.objectDimensions,
     ctx.room3d

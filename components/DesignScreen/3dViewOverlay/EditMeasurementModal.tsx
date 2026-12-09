@@ -4,7 +4,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { COLORS, GLASS, RADII } from '@/constants/theme';
 import GlassSurface from './GlassSurface';
 
-export type MeasurementSide = 'left' | 'right' | 'floor';
+export type MeasurementSide = 'left' | 'right' | 'floor' | 'back';
 
 export interface ActiveMeasurementEdit {
   objectId: string;
