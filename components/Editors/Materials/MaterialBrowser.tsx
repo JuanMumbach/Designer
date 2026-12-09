@@ -35,6 +35,9 @@ import {
 } from '../../../services/api';
 import { ObjectTemplate } from '../../DesignScreen/3dView/DesignObjects';
 import { MaterialSlotInfo } from '../../../services/materialSlots';
+import { getModelUnitScale, resolveModelUnit } from '../../../services/modelUnits';
+import { resolveGeometryType } from '../../../services/parametricModel';
+import { parseObjectProperties } from '../../../services/useFurnitureModels';
 import { COLORS } from '@/constants/theme';
 import MaterialEditor, { MaterialFormData } from './MaterialEditor';
 import MaterialPreview from './MaterialPreview';
@@ -387,6 +390,17 @@ export default function MaterialBrowser({
       for (const model of objectModels) {
         try {
           const version = await fetchObjectVersion(model.id);
+          const parsedProps = parseObjectProperties(version.objectProperties);
+          const resolvedGeometryType = resolveGeometryType(parsedProps, version.fileURL);
+          const mergedProps = parsedProps?.geometryType
+            ? parsedProps
+            : resolvedGeometryType === 'parametric'
+              ? { ...(parsedProps ?? {}), geometryType: 'parametric' as const }
+              : parsedProps;
+          const modelUnit =
+            resolvedGeometryType === 'glb' ? resolveModelUnit(mergedProps) : undefined;
+          const modelUnitScale =
+            resolvedGeometryType === 'glb' ? getModelUnitScale(modelUnit) : undefined;
           templatesArray.push({
             id: model.id,
             version: version.version,
@@ -396,6 +410,9 @@ export default function MaterialBrowser({
             height: version.sizeY,
             depth: version.sizeZ,
             categoryId: model.categoryId || undefined,
+            objectProperties: mergedProps,
+            ...(modelUnit ? { modelUnit } : {}),
+            ...(modelUnitScale !== undefined ? { modelUnitScale } : {}),
           });
         } catch {
           // skip models with failed version fetch
@@ -511,6 +528,7 @@ export default function MaterialBrowser({
       <View style={styles.previewCanvas}>
         <MaterialPreview
           modelUrl={selectedTemplate?.modelUrl ?? null}
+          modelScale={selectedTemplate?.modelUnitScale}
           textureUri={previewTextureUri}
           selectedSlot={selectedSlot}
           onSlotsDiscovered={handleSlotsDiscovered}

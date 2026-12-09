@@ -297,6 +297,7 @@ export interface CountertopCutoutSpec {
 
 export interface ObjectProperties {
   geometryType?: 'glb' | 'parametric';
+  unit?: import('./modelUnits').ModelUnit;
   movingBehaviour?: MovingBehaviour;
   height?: number;
   defaultVariants?: Record<string, string | null>;

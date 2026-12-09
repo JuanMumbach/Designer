@@ -32,17 +32,19 @@ function GridWithoutCenterLines({ size = 20, divisions = 20 }) {
 export default function PreviewEnvironment({
   children,
   positiveZAxis = false,
+  showGrid = true,
 }: {
   children?: React.ReactNode;
   positiveZAxis?: boolean;
+  showGrid?: boolean;
 }) {
   return (
     <>
       <ambientLight intensity={0.6} />
       <directionalLight position={[5, 10, 5]} intensity={0.8} />
-      <OrbitControls enableDamping />
+      <OrbitControls makeDefault enableDamping />
       <axesHelper args={[10]} scale={[1, 1, positiveZAxis ? 1 : -1]} />
-      <GridWithoutCenterLines />
+      {showGrid && <GridWithoutCenterLines />}
       {children}
     </>
   );

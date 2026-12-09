@@ -412,12 +412,6 @@ export default function View3dOverlay({
     closeEditMenu();
   };
 
-  const handleDimensionPreview = (id: string, dimensions: [number, number, number]) => {
-    const target = designObjects.find(o => o.id === id);
-    if (!target) return;
-    onObjectEdited(id, { name: target.name, position: target.position, dimensions });
-  };
-
   const handleObjectDeleteAndClose = (id: string) => {
     onObjectDeleted(id);
     closeEditMenu();
@@ -799,7 +793,6 @@ export default function View3dOverlay({
         key={selectedObjectState.id}
         object={selectedObjectState}
         onEditComplete={handleObjectEditAndClose}
-        onDimensionPreview={handleDimensionPreview}
         onParametricPreview={onParametricPreview}
         onDelete={handleObjectDeleteAndClose}
         onDuplicate={handleObjectDuplicateAndClose}
@@ -900,7 +893,6 @@ export default function View3dOverlay({
                 key={selectedObjectState.id}
                 object={selectedObjectState}
                 onEditComplete={handleObjectEditAndClose}
-                onDimensionPreview={handleDimensionPreview}
                 onParametricPreview={onParametricPreview}
                 onDelete={handleObjectDeleteAndClose}
                 onDuplicate={handleObjectDuplicateAndClose}

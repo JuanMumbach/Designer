@@ -28,9 +28,6 @@ import {
 } from "../../../services/parametricModel";
 import { loadParametricModelFromUri } from "../../../services/parametricLoader";
 
-const SIZE_STEP = 0.05;
-const MIN_SIZE = 0.05;
-
 function parseSize(value: string): number {
   return Number(String(value).trim().replace(",", "."));
 }
@@ -47,7 +44,6 @@ function formatSize(value: number): string {
 export default function EditFurnitureInstanceMenu({
   object,
   onEditComplete,
-  onDimensionPreview,
   onParametricPreview,
   onDelete,
   onDuplicate,
@@ -64,7 +60,6 @@ export default function EditFurnitureInstanceMenu({
 }: {
   object: DesignObject;
   onEditComplete: (id: string, updates: { name: string; position: [number, number, number]; materialOverrides?: MaterialOverrides; dimensions?: [number, number, number]; backsplash?: import("../3dView/DesignObjects").CounterBacksplashConfig; selectedVariants?: Record<string, string | null>; parametricValues?: Record<string, number>; countertopPartsOverride?: CountertopPartOverride }) => void;
-  onDimensionPreview?: (id: string, dimensions: [number, number, number]) => void;
   onParametricPreview?: (id: string, parametricValues: Record<string, number> | undefined, dimensions: [number, number, number]) => void;
   onDelete?: (id: string) => void;
   onDuplicate?: (object: DesignObject) => void;
@@ -123,9 +118,6 @@ export default function EditFurnitureInstanceMenu({
   }));
   const [editingSlot, setEditingSlot] = useState<number | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [sizeWidth, setSizeWidth] = useState(formatSize(object.dimensions[0]));
-  const [sizeHeight, setSizeHeight] = useState(formatSize(object.dimensions[1]));
-  const [sizeDepth, setSizeDepth] = useState(formatSize(object.dimensions[2]));
   const isCounter = object.objectProperties?.movingBehaviour === 'counter';
   const [backsplashEnabled, setBacksplashEnabled] = useState(object.backsplash?.enabled ?? true);
   const [backsplashBottom, setBacksplashBottom] = useState(String(object.backsplash?.bottom ?? 0.90));
@@ -172,10 +164,7 @@ export default function EditFurnitureInstanceMenu({
   onParametricPreviewRef.current = onParametricPreview;
 
   const originalDimensionsRef = useRef<[number, number, number]>([...object.dimensions]);
-  const previewedDimensionsRef = useRef(false);
   const trackedObjectIdRef = useRef(object.id);
-  const onDimensionPreviewRef = useRef(onDimensionPreview);
-  onDimensionPreviewRef.current = onDimensionPreview;
 
   useEffect(() => {
     if (!isPrimaryParametric || !primaryModelUrl) {
@@ -284,7 +273,7 @@ export default function EditFurnitureInstanceMenu({
     });
   }, [mergedParametricMeta]);
 
-  const revertDimensionPreview = useCallback(() => {
+  const revertParametricPreview = useCallback(() => {
     if (previewedParametricRef.current) {
       previewedParametricRef.current = false;
       onParametricPreviewRef.current?.(
@@ -293,33 +282,19 @@ export default function EditFurnitureInstanceMenu({
         [...originalDimensionsRef.current]
       );
     }
-    if (!previewedDimensionsRef.current) return;
-    const preview = onDimensionPreviewRef.current;
-    previewedDimensionsRef.current = false;
-    if (!preview) return;
-    preview(trackedObjectIdRef.current, [...originalDimensionsRef.current]);
   }, []);
 
   useEffect(() => () => {
-    revertDimensionPreview();
-  }, [revertDimensionPreview]);
+    revertParametricPreview();
+  }, [revertParametricPreview]);
 
   useEffect(() => {
     if (trackedObjectIdRef.current === object.id) return;
-    revertDimensionPreview();
+    revertParametricPreview();
     trackedObjectIdRef.current = object.id;
     originalDimensionsRef.current = [...object.dimensions];
     originalParametricValuesRef.current = object.parametricValues ? { ...object.parametricValues } : undefined;
-    setSizeWidth(formatSize(object.dimensions[0]));
-    setSizeHeight(formatSize(object.dimensions[1]));
-    setSizeDepth(formatSize(object.dimensions[2]));
-  }, [object.id, object.dimensions, object.parametricValues, revertDimensionPreview]);
-
-  const sizeWidthValue = parseSize(sizeWidth);
-  const sizeHeightValue = parseSize(sizeHeight);
-  const sizeDepthValue = parseSize(sizeDepth);
-  const sizeValues: [number, number, number] = [sizeWidthValue, sizeHeightValue, sizeDepthValue];
-  const isSizeValid = sizeValues.every(value => Number.isFinite(value) && value > 0);
+  }, [object.id, object.dimensions, object.parametricValues, revertParametricPreview]);
 
   const parametricAnalysis = useMemo(() => {
     if (!hasAnyParametric || mergedParametricMeta.defs.length === 0) return null;
@@ -365,9 +340,7 @@ export default function EditFurnitureInstanceMenu({
     const nextDims: [number, number, number] =
       isPrimaryParametric && parametricAnalysis.evaluated
         ? parametricAnalysis.evaluated.dimensionsMeters
-        : isSizeValid
-          ? [sizeWidthValue, sizeHeightValue, sizeDepthValue]
-          : [...object.dimensions];
+        : [...object.dimensions];
     const nextVals = parametricAnalysis.values;
     const currentVals = object.parametricValues ?? {};
     const valsEqual =
@@ -383,48 +356,11 @@ export default function EditFurnitureInstanceMenu({
   }, [
     hasAnyParametric,
     isPrimaryParametric,
-    isSizeValid,
-    sizeWidthValue,
-    sizeHeightValue,
-    sizeDepthValue,
     parametricAnalysis,
     object.id,
     object.parametricValues,
     object.dimensions,
   ]);
-
-  useEffect(() => {
-    if (isPrimaryParametric) return;
-    const preview = onDimensionPreviewRef.current;
-    if (!preview || !isSizeValid) return;
-    if (
-      sizeWidthValue === object.dimensions[0] &&
-      sizeHeightValue === object.dimensions[1] &&
-      sizeDepthValue === object.dimensions[2]
-    ) return;
-    previewedDimensionsRef.current = true;
-    preview(object.id, [sizeWidthValue, sizeHeightValue, sizeDepthValue]);
-  }, [
-    isPrimaryParametric,
-    isSizeValid,
-    object.id,
-    object.dimensions,
-    sizeWidthValue,
-    sizeHeightValue,
-    sizeDepthValue,
-  ]);
-
-
-  const sizeFields: {
-    key: string;
-    label: string;
-    value: string;
-    setValue: React.Dispatch<React.SetStateAction<string>>;
-  }[] = [
-    { key: "width", label: "W", value: sizeWidth, setValue: setSizeWidth },
-    { key: "height", label: "H", value: sizeHeight, setValue: setSizeHeight },
-    { key: "depth", label: "D", value: sizeDepth, setValue: setSizeDepth },
-  ];
 
   const stepParametricVar = (variable: ParametricVariable, delta: number) => {
     const step = variable.step && variable.step > 0 ? variable.step : 1;
@@ -464,23 +400,11 @@ export default function EditFurnitureInstanceMenu({
     });
   };
 
-  const stepSize = (setter: React.Dispatch<React.SetStateAction<string>>, delta: number) => {
-    setter(prev => {
-      const val = parseSize(prev) || 0;
-      return formatSize(Math.max(MIN_SIZE, Math.round((val + delta) * 100) / 100));
-    });
-  };
-
-  const canSave = (isPrimaryParametric ? true : isSizeValid) && isParametricSaveReady;
+  const canSave = isParametricSaveReady;
 
   const handleSave = () => {
     if (!canSave) return;
-    previewedDimensionsRef.current = false;
     previewedParametricRef.current = false;
-    const nextDimensions =
-      isPrimaryParametric && parametricAnalysis?.evaluated
-        ? parametricAnalysis.evaluated.dimensionsMeters
-        : [sizeWidthValue, sizeHeightValue, sizeDepthValue] as [number, number, number];
     onEditComplete(object.id, {
       name: name,
       position: [
@@ -489,7 +413,9 @@ export default function EditFurnitureInstanceMenu({
         parseFloat(positionZ) || 0,
       ],
       materialOverrides: dirtyOverrides,
-      dimensions: nextDimensions,
+      ...(isPrimaryParametric && parametricAnalysis?.evaluated
+        ? { dimensions: parametricAnalysis.evaluated.dimensionsMeters }
+        : {}),
       ...(hasAnyParametric && parametricAnalysis?.valid
         ? { parametricValues: parametricAnalysis.values }
         : {}),
@@ -512,12 +438,12 @@ export default function EditFurnitureInstanceMenu({
   };
 
   const handleClose = () => {
-    revertDimensionPreview();
+    revertParametricPreview();
     if (onClose) onClose();
   };
 
   const handleDuplicate = () => {
-    revertDimensionPreview();
+    revertParametricPreview();
     if (onDuplicate) onDuplicate(object);
   };
 
@@ -816,48 +742,9 @@ export default function EditFurnitureInstanceMenu({
             </View>
 
             {!isPrimaryParametric && (
-              <>
-                <Text style={styles.sectionTitle}>Size (m)</Text>
-                <View style={styles.coordsRow}>
-                  {sizeFields.map(field => (
-                    <View key={field.key} style={styles.coordCol}>
-                      <View style={styles.coordHeader}>
-                        <View style={[styles.axisBadge, styles.sizeBadge]}>
-                          <Text style={styles.axisBadgeText}>{field.label}</Text>
-                        </View>
-                        <View style={styles.stepperWrap}>
-                          <Pressable
-                            style={({ pressed }) => [styles.stepperBtn, pressed && styles.stepperBtnPressed]}
-                            onPress={() => stepSize(field.setValue, -SIZE_STEP)}
-                            accessibilityLabel={`Decrease module ${field.key}`}
-                            hitSlop={4}
-                          >
-                            <Text style={styles.stepperText}>−</Text>
-                          </Pressable>
-                          <Pressable
-                            style={({ pressed }) => [styles.stepperBtn, pressed && styles.stepperBtnPressed]}
-                            onPress={() => stepSize(field.setValue, SIZE_STEP)}
-                            accessibilityLabel={`Increase module ${field.key}`}
-                            hitSlop={4}
-                          >
-                            <Text style={styles.stepperText}>+</Text>
-                          </Pressable>
-                        </View>
-                      </View>
-                      <TextInput
-                        style={styles.coordInput}
-                        onChangeText={field.setValue}
-                        value={field.value}
-                        accessibilityLabel={`Module ${field.key} in meters`}
-                        keyboardType="numeric"
-                      />
-                    </View>
-                  ))}
-                </View>
-                {!isSizeValid && (
-                  <Text style={styles.sizeError}>Enter a width, height and depth greater than zero.</Text>
-                )}
-              </>
+              <Text style={styles.parametricCalculatedDims}>
+                Medidas: {object.dimensions[0].toFixed(2)} × {object.dimensions[1].toFixed(2)} × {object.dimensions[2].toFixed(2)} m
+              </Text>
             )}
             {hasAnyParametric && (
               <View style={styles.parametricSection}>

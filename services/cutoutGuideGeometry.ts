@@ -82,6 +82,33 @@ export function createCutoutGuideVolumeGeometry(
   return geo;
 }
 
+export interface PreviewFrameCutout {
+  spec: CountertopCutoutSpec;
+  offsetX: number;
+  offsetZ: number;
+}
+
+export function mapDesignCutoutToPreviewFrame(
+  spec: CountertopCutoutSpec
+): PreviewFrameCutout {
+  const designWidth = spec.width;
+  const designDepth = spec.shape === 'circle' ? spec.width : spec.depth;
+  const designOffsetX = spec.offsetX ?? 0;
+  const designOffsetZ = spec.offsetZ ?? 0;
+
+  return {
+    spec: {
+      ...spec,
+      width: designDepth,
+      depth: designWidth,
+      offsetX: designOffsetZ,
+      offsetZ: -designOffsetX,
+    },
+    offsetX: designOffsetZ,
+    offsetZ: -designOffsetX,
+  };
+}
+
 export function resolvePreviewCutoutElevation(
   mountType: CountertopMountType | undefined,
   modelMinY: number,

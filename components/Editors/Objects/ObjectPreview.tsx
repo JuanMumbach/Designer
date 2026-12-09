@@ -1,7 +1,7 @@
 import { Billboard, Box, Gltf, Line, ScreenSizer } from '@react-three/drei/native';
-import { Canvas, useFrame } from '@react-three/fiber';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, StyleSheet, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as THREE from 'three';
 import PreviewEnvironment from '../PreviewScene';
 import { CountertopCutoutSpec, CountertopMountType } from '../../../services/api';
@@ -9,6 +9,7 @@ import { sanitizeCutoutSpec } from '../../../services/countertopSurfaces';
 import {
   createCutoutGuideVolumeGeometry,
   createCutoutOutlinePoints,
+  mapDesignCutoutToPreviewFrame,
   resolvePreviewCutoutElevation,
 } from '../../../services/cutoutGuideGeometry';
 import { sanitizeNodeName } from '../../../services/glbParts';
@@ -49,11 +50,13 @@ function PreviewAdditiveMesh({
   slotTextures,
   dimensions,
   parametricValues,
+  modelUnitScale = 0.01,
 }: {
   variant: ObjectVariant;
   slotTextures?: Record<number, AppliedMaterial>;
   dimensions?: [number, number, number];
   parametricValues?: Record<string, number>;
+  modelUnitScale?: number;
 }) {
   const isParametric = isVariantParametric(variant);
   const { localUri, isLoading, error } = useDownload3dModel(
@@ -270,7 +273,7 @@ function PreviewAdditiveMesh({
   }
   return (
     <Suspense fallback={null}>
-      <Gltf src={processedUri} scale={0.01} ref={handleGltfReady} />
+      <Gltf src={processedUri} scale={modelUnitScale} ref={handleGltfReady} />
     </Suspense>
   );
 }
@@ -436,8 +439,9 @@ function SlotFlash({
 export interface CutoutPreviewConfig {
   mountType: CountertopMountType;
   cutout: CountertopCutoutSpec;
-  targetDimensions?: [number, number, number];
 }
+
+const PREVIEW_CUTOUT_GUIDE_THICKNESS = 0.035;
 
 function CutoutGuideVolume3D({
   config,
@@ -447,57 +451,39 @@ function CutoutGuideVolume3D({
   modelBounds: { min: [number, number, number]; max: [number, number, number] } | null;
 }) {
   const spec = useMemo(
-    () => sanitizeCutoutSpec(config.cutout, config.targetDimensions),
-    [config.cutout, config.targetDimensions]
+    () => sanitizeCutoutSpec(config.cutout),
+    [config.cutout]
   );
 
   const placement = useMemo(() => {
     if (!spec) return null;
-    const rawSizeX = modelBounds ? Math.max(0.001, modelBounds.max[0] - modelBounds.min[0]) : 1;
-    const rawSizeY = modelBounds ? Math.max(0.001, modelBounds.max[1] - modelBounds.min[1]) : 1;
-    const rawSizeZ = modelBounds ? Math.max(0.001, modelBounds.max[2] - modelBounds.min[2]) : 1;
 
-    const targetDims = config.targetDimensions;
-    const scaleX =
-      targetDims && targetDims[0] > 0 && modelBounds ? rawSizeX / targetDims[0] : 1;
-    const scaleY =
-      targetDims && targetDims[1] > 0 && modelBounds ? rawSizeY / targetDims[1] : 1;
-    const scaleZ =
-      targetDims && targetDims[2] > 0 && modelBounds ? rawSizeZ / targetDims[2] : 1;
+    const previewCutout = mapDesignCutoutToPreviewFrame(spec);
+    const previewSpec = previewCutout.spec;
 
-    const scaledSpec: CountertopCutoutSpec = {
-      ...spec,
-      width: spec.width * scaleX,
-      depth: (spec.shape === 'circle' ? spec.width : spec.depth) * scaleZ,
-      cornerRadius:
-        spec.cornerRadius !== undefined
-          ? spec.cornerRadius * Math.min(scaleX, scaleZ)
-          : undefined,
-    };
-
-    const centerX = modelBounds
-      ? (modelBounds.min[0] + modelBounds.max[0]) / 2 + (spec.offsetX ?? 0) * scaleX
-      : (spec.offsetX ?? 0);
-    const centerZ = modelBounds
-      ? (modelBounds.min[2] + modelBounds.max[2]) / 2 - (spec.offsetZ ?? 0) * scaleZ
-      : -(spec.offsetZ ?? 0);
+    const centerX =
+      (modelBounds ? (modelBounds.min[0] + modelBounds.max[0]) / 2 : 0) +
+      previewCutout.offsetX;
+    const centerZ =
+      (modelBounds ? (modelBounds.min[2] + modelBounds.max[2]) / 2 : 0) +
+      previewCutout.offsetZ;
 
     const minY = modelBounds ? modelBounds.min[1] : 0;
     const maxY = modelBounds ? modelBounds.max[1] : 0.2;
-    const guideThickness = Math.max(0.015, 0.035 * scaleY);
+    const guideThickness = PREVIEW_CUTOUT_GUIDE_THICKNESS;
     const baseY = resolvePreviewCutoutElevation(config.mountType, minY, maxY, guideThickness);
 
-    const volumeGeo = createCutoutGuideVolumeGeometry(scaledSpec, guideThickness);
+    const volumeGeo = createCutoutGuideVolumeGeometry(previewSpec, guideThickness);
     const outlinePoints = createCutoutOutlinePoints(
-      scaledSpec.shape,
-      scaledSpec.width,
-      scaledSpec.depth,
-      scaledSpec.cornerRadius ?? 0
+      previewSpec.shape,
+      previewSpec.width,
+      previewSpec.depth,
+      previewSpec.cornerRadius ?? 0
     );
 
-    const slabMargin = Math.max(scaledSpec.width, scaledSpec.depth) * 0.28 + 0.06;
-    const slabW = scaledSpec.width + slabMargin * 2;
-    const slabD = scaledSpec.depth + slabMargin * 2;
+    const slabMargin = Math.max(previewSpec.width, previewSpec.depth) * 0.28 + 0.06;
+    const slabW = previewSpec.width + slabMargin * 2;
+    const slabD = previewSpec.depth + slabMargin * 2;
 
     return {
       centerX,
@@ -509,7 +495,7 @@ function CutoutGuideVolume3D({
       slabW,
       slabD,
     };
-  }, [spec, modelBounds, config.targetDimensions, config.mountType]);
+  }, [spec, modelBounds, config.mountType]);
 
   useEffect(() => {
     return () => {
@@ -560,6 +546,161 @@ function CutoutGuideVolume3D({
   );
 }
 
+function roundMeasure(value: number): number {
+  return Math.round(value * 1000) / 1000;
+}
+
+function RealScaleFloorGrid({ size = 8 }: { size?: number }) {
+  const { minorGeo, majorGeo } = useMemo(() => {
+    const minorPts: number[] = [];
+    const majorPts: number[] = [];
+    const half = size / 2;
+    const steps = Math.round(size / 0.1);
+    for (let i = 0; i <= steps; i++) {
+      const pos = Math.round((-half + i * 0.1) * 100) / 100;
+      const isMajor = Math.abs(pos - Math.round(pos)) < 0.001;
+      const target = isMajor ? majorPts : minorPts;
+      target.push(pos, -0.001, -half, pos, -0.001, half);
+      target.push(-half, -0.001, pos, half, -0.001, pos);
+    }
+    const minor = new THREE.BufferGeometry();
+    minor.setAttribute('position', new THREE.Float32BufferAttribute(minorPts, 3));
+    const major = new THREE.BufferGeometry();
+    major.setAttribute('position', new THREE.Float32BufferAttribute(majorPts, 3));
+    return { minorGeo: minor, majorGeo: major };
+  }, [size]);
+
+  return (
+    <group>
+      <lineSegments geometry={minorGeo}>
+        <lineBasicMaterial color="#e2e8f0" />
+      </lineSegments>
+      <lineSegments geometry={majorGeo}>
+        <lineBasicMaterial color="#94a3b8" />
+      </lineSegments>
+    </group>
+  );
+}
+
+function ScaleReferenceSilhouette({
+  modelBounds,
+}: {
+  modelBounds: { min: [number, number, number]; max: [number, number, number] } | null;
+}) {
+  const refW = 0.6;
+  const refH = 0.85;
+  const refD = 0.6;
+  const edgesGeo = useMemo(() => {
+    const box = new THREE.BoxGeometry(refW, refH, refD);
+    const edges = new THREE.EdgesGeometry(box);
+    box.dispose();
+    return edges;
+  }, []);
+
+  const posX = modelBounds ? modelBounds.min[0] - refW / 2 - 0.35 : -refW / 2 - 0.35;
+  const posY = refH / 2;
+  const posZ = modelBounds ? (modelBounds.min[2] + modelBounds.max[2]) / 2 : 0;
+
+  return (
+    <group position={[posX, posY, posZ]}>
+      <mesh>
+        <boxGeometry args={[refW, refH, refD]} />
+        <meshBasicMaterial color="#64748b" transparent opacity={0.1} depthWrite={false} />
+      </mesh>
+      <lineSegments geometry={edgesGeo}>
+        <lineBasicMaterial color="#475569" transparent opacity={0.65} />
+      </lineSegments>
+    </group>
+  );
+}
+
+function CollisionBoxOverlay({
+  dimensions,
+  modelBounds,
+}: {
+  dimensions: [number, number, number];
+  modelBounds: { min: [number, number, number]; max: [number, number, number] } | null;
+}) {
+  const [designX, designY, designZ] = dimensions;
+  const previewW = Math.max(0.01, designZ);
+  const previewH = Math.max(0.01, designY);
+  const previewD = Math.max(0.01, designX);
+
+  const edgesGeo = useMemo(() => {
+    const box = new THREE.BoxGeometry(previewW, previewH, previewD);
+    const edges = new THREE.EdgesGeometry(box);
+    box.dispose();
+    return edges;
+  }, [previewW, previewH, previewD]);
+
+  const posX = modelBounds ? (modelBounds.min[0] + modelBounds.max[0]) / 2 : 0;
+  const posY = modelBounds ? modelBounds.min[1] + previewH / 2 : previewH / 2;
+  const posZ = modelBounds ? (modelBounds.min[2] + modelBounds.max[2]) / 2 : 0;
+
+  return (
+    <group position={[posX, posY, posZ]}>
+      <lineSegments geometry={edgesGeo} renderOrder={995}>
+        <lineBasicMaterial color="#2563eb" transparent opacity={0.9} />
+      </lineSegments>
+    </group>
+  );
+}
+
+function CameraAutoFramer({
+  modelBounds,
+  frameKey,
+}: {
+  modelBounds: { min: [number, number, number]; max: [number, number, number] } | null;
+  frameKey: string;
+}) {
+  const camera = useThree((s) => s.camera);
+  const controls = useThree((s) => s.controls) as unknown as {
+    target?: THREE.Vector3;
+    update?: () => void;
+  } | null;
+  const targetCamPosRef = useRef<THREE.Vector3 | null>(null);
+  const targetLookAtRef = useRef<THREE.Vector3 | null>(null);
+  const lastFrameKeyRef = useRef<string>('');
+
+  useEffect(() => {
+    if (!modelBounds || frameKey === lastFrameKeyRef.current) return;
+    lastFrameKeyRef.current = frameKey;
+
+    const min = new THREE.Vector3(...modelBounds.min);
+    const max = new THREE.Vector3(...modelBounds.max);
+    const center = min.clone().add(max).multiplyScalar(0.5);
+    const size = max.clone().sub(min);
+    const maxSpan = Math.max(size.x, size.y, size.z, 0.2);
+    const dist = Math.max(0.75, maxSpan * 2.1);
+
+    targetLookAtRef.current = center;
+    targetCamPosRef.current = center.clone().add(new THREE.Vector3(dist * 0.75, dist * 0.65, dist * 0.75));
+  }, [modelBounds, frameKey]);
+
+  useFrame((_, delta) => {
+    if (!targetCamPosRef.current || !targetLookAtRef.current) return;
+    const alpha = Math.min(1, delta * 8);
+    camera.position.lerp(targetCamPosRef.current, alpha);
+    if (controls?.target) {
+      controls.target.lerp(targetLookAtRef.current, alpha);
+      controls.update?.();
+    } else {
+      camera.lookAt(targetLookAtRef.current);
+    }
+    if (camera.position.distanceTo(targetCamPosRef.current) < 0.01) {
+      camera.position.copy(targetCamPosRef.current);
+      if (controls?.target) {
+        controls.target.copy(targetLookAtRef.current);
+        controls.update?.();
+      }
+      targetCamPosRef.current = null;
+      targetLookAtRef.current = null;
+    }
+  });
+
+  return null;
+}
+
 export default function ObjectPreview({
   uri: baseUri,
   highlightSlot,
@@ -568,11 +709,13 @@ export default function ObjectPreview({
   slotTextures,
   onReadyChange,
   dimensions,
+  modelUnitScale = 0.01,
   variants,
   defaultVariants,
   selectedVariants,
   parametricPreview,
   cutoutPreview,
+  onMeasuredDimensionsChange,
 }: {
   uri: string | null;
   highlightSlot?: number | null;
@@ -581,6 +724,7 @@ export default function ObjectPreview({
   slotTextures?: Record<number, AppliedMaterial>;
   onReadyChange?: (ready: boolean) => void;
   dimensions?: [number, number, number];
+  modelUnitScale?: number;
   variants?: ObjectVariant[];
   defaultVariants?: Record<string, string | null>;
   selectedVariants?: Record<string, string | null>;
@@ -589,7 +733,12 @@ export default function ObjectPreview({
     values?: Record<string, number>;
   } | null;
   cutoutPreview?: CutoutPreviewConfig | null;
+  onMeasuredDimensionsChange?: (dimensions: [number, number, number] | null) => void;
 }) {
+  const [showScaleRef, setShowScaleRef] = useState(true);
+  const [showCollisionBox, setShowCollisionBox] = useState(true);
+  const onMeasuredDimensionsChangeRef = useRef(onMeasuredDimensionsChange);
+  onMeasuredDimensionsChangeRef.current = onMeasuredDimensionsChange;
   const activeVariants = useMemo(() => {
     if (!variants || variants.length === 0) return [];
     if (defaultVariants !== undefined || selectedVariants !== undefined) {
@@ -803,12 +952,46 @@ export default function ObjectPreview({
         min: [box.min.x, box.min.y, box.min.z],
         max: [box.max.x, box.max.y, box.max.z],
       });
+      onMeasuredDimensionsChangeRef.current?.([
+        roundMeasure(size.z),
+        roundMeasure(size.y),
+        roundMeasure(size.x),
+      ]);
     } else {
       setModelBounds(null);
+      onMeasuredDimensionsChangeRef.current?.(null);
     }
 
     setGltfLoaded(true);
   }, []);
+
+  useEffect(() => {
+    if (isParametric || !gltfLoaded) return;
+    const group = gltfGroupRef.current;
+    if (!group) return;
+    group.updateWorldMatrix(true, true);
+    const box = new THREE.Box3().setFromObject(group);
+    const size = new THREE.Vector3();
+    const center = new THREE.Vector3();
+    box.getSize(size);
+    box.getCenter(center);
+    modelDimensionsRef.current = [size.x || 1, size.y || 1, size.z || 1];
+    if (!box.isEmpty()) {
+      setModelCenter([center.x, center.y, center.z]);
+      setModelBounds({
+        min: [box.min.x, box.min.y, box.min.z],
+        max: [box.max.x, box.max.y, box.max.z],
+      });
+      onMeasuredDimensionsChangeRef.current?.([
+        roundMeasure(size.z),
+        roundMeasure(size.y),
+        roundMeasure(size.x),
+      ]);
+    } else {
+      setModelBounds(null);
+      onMeasuredDimensionsChangeRef.current?.(null);
+    }
+  }, [isParametric, gltfLoaded, modelUnitScale]);
 
   useEffect(() => {
     if (isParametric) return;
@@ -989,7 +1172,12 @@ export default function ObjectPreview({
           preserveDrawingBuffer: Platform.OS === 'web',
         }}
       >
-        <PreviewEnvironment positiveZAxis={isParametric}>
+        <PreviewEnvironment positiveZAxis={isParametric} showGrid={false}>
+          <RealScaleFloorGrid size={8} />
+          <CameraAutoFramer
+            modelBounds={modelBounds}
+            frameKey={`${processedUri ?? ''}:${modelUnitScale}`}
+          />
           <group ref={captureGroupRef}>
             {isParametric ? (
               parametricBuilt && (
@@ -1009,7 +1197,7 @@ export default function ObjectPreview({
                 >
                   <Gltf
                     src={processedUri}
-                    scale={0.01}
+                    scale={modelUnitScale}
                     ref={handleGltfReady}
                   />
                 </Suspense>
@@ -1022,6 +1210,7 @@ export default function ObjectPreview({
                 slotTextures={slotTextures}
                 dimensions={dimensions ?? modelDimensionsRef.current}
                 parametricValues={parametricPreview?.values}
+                modelUnitScale={modelUnitScale}
               />
             ))}
           </group>
@@ -1038,6 +1227,12 @@ export default function ObjectPreview({
           {cutoutPreview && !isParametric && (
             <CutoutGuideVolume3D config={cutoutPreview} modelBounds={modelBounds} />
           )}
+          {showScaleRef && (
+            <ScaleReferenceSilhouette modelBounds={modelBounds} />
+          )}
+          {showCollisionBox && !isParametric && dimensions && (
+            <CollisionBoxOverlay dimensions={dimensions} modelBounds={modelBounds} />
+          )}
           {captureApi && (
             <ThumbnailCaptureHost
               captureApi={captureApi}
@@ -1048,6 +1243,26 @@ export default function ObjectPreview({
           )}
         </PreviewEnvironment>
       </Canvas>
+      <View style={styles.toolbarOverlay} pointerEvents="box-none">
+        <Pressable
+          style={[styles.toolbarBtn, showScaleRef && styles.toolbarBtnActive]}
+          onPress={() => setShowScaleRef((v) => !v)}
+        >
+          <Text style={[styles.toolbarBtnText, showScaleRef && styles.toolbarBtnTextActive]}>
+            Ref. escala
+          </Text>
+        </Pressable>
+        {!isParametric && dimensions && (
+          <Pressable
+            style={[styles.toolbarBtn, showCollisionBox && styles.toolbarBtnActive]}
+            onPress={() => setShowCollisionBox((v) => !v)}
+          >
+            <Text style={[styles.toolbarBtnText, showCollisionBox && styles.toolbarBtnTextActive]}>
+              Caja encastre
+            </Text>
+          </Pressable>
+        )}
+      </View>
     </View>
   );
 }
@@ -1058,5 +1273,33 @@ const styles = StyleSheet.create({
     minHeight: 300,
     borderRadius: 12,
     overflow: 'hidden',
+    position: 'relative',
+  },
+  toolbarOverlay: {
+    position: 'absolute',
+    top: 10,
+    right: 10,
+    flexDirection: 'row',
+    gap: 6,
+  },
+  toolbarBtn: {
+    backgroundColor: 'rgba(255, 255, 255, 0.88)',
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  toolbarBtnActive: {
+    backgroundColor: '#1e293b',
+    borderColor: '#1e293b',
+  },
+  toolbarBtnText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#334155',
+  },
+  toolbarBtnTextActive: {
+    color: '#ffffff',
   },
 });

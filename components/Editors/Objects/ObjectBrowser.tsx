@@ -47,6 +47,7 @@ import { ModelBudgetEntry } from '../../../services/budget';
 import { MaterialPart, materialPartsArea } from '../../../services/materialParts';
 import { ObjectVariant } from '../../../services/variants';
 import { ParametricModelDefinition } from '../../../services/parametricModel';
+import { getModelUnitScale, ModelUnit } from '../../../services/modelUnits';
 
 const VIEW_MODE_KEY = '@catalogue:objectsViewMode';
 const UNCATEGORIZED_KEY = '__none__';
@@ -139,6 +140,9 @@ export default function ObjectBrowser({
     definition: ParametricModelDefinition;
     values?: Record<string, number>;
   } | null>(null);
+  const [previewModelUnit, setPreviewModelUnit] = useState<ModelUnit>('cm');
+  const [previewDimensions, setPreviewDimensions] = useState<[number, number, number] | undefined>(undefined);
+  const [measuredDimensions, setMeasuredDimensions] = useState<[number, number, number] | null>(null);
   const assignmentVersionCreatedRef = useRef(false);
 
 
@@ -604,6 +608,9 @@ export default function ObjectBrowser({
         onPreviewVariantsChange={setPreviewVariants}
         onParametricPreviewChange={setParametricPreview}
         onCutoutPreviewChange={setCutoutPreview}
+        onModelUnitChange={setPreviewModelUnit}
+        onDimensionsChange={setPreviewDimensions}
+        measuredDimensions={measuredDimensions}
       />
     );
   };
@@ -621,10 +628,13 @@ export default function ObjectBrowser({
         slotTextures={slotTextures ?? undefined}
         onReadyChange={handlePreviewReady}
         dimensions={
-          editingObjectVersion && editingObjectVersion.sizeX > 0 && editingObjectVersion.sizeY > 0 && editingObjectVersion.sizeZ > 0
+          previewDimensions ??
+          (editingObjectVersion && editingObjectVersion.sizeX > 0 && editingObjectVersion.sizeY > 0 && editingObjectVersion.sizeZ > 0
             ? [editingObjectVersion.sizeX, editingObjectVersion.sizeY, editingObjectVersion.sizeZ]
-            : undefined
+            : undefined)
         }
+        modelUnitScale={getModelUnitScale(previewModelUnit)}
+        onMeasuredDimensionsChange={setMeasuredDimensions}
       />
     </View>
   );

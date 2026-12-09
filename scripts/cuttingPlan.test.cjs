@@ -117,22 +117,38 @@ function testModuleManagerRender() {
     let index = 0;
     const mockedReact = {
       ...React, useEffect: () => {}, useMemo: (fn) => fn(), useCallback: (fn) => fn(), useRef: (initial) => ({ current: initial }),
-      useState: (initial) => { const position = index++; const defaults = typeof initial === 'function' ? initial() : initial; return [position === 0 ? search : position === 3 ? { counter: { count: 3, area: 0.84 }, cupboard: { count: 0, area: 0 } } : defaults, () => {}]; },
+      useState: (initial) => { const position = index++; const defaults = typeof initial === 'function' ? initial() : initial; return [position === 0 ? search : position === 4 ? { counter: { count: 3, area: 0.84 }, cupboard: { count: 0, area: 0 } } : defaults, () => {}]; },
     };
+    const ManagerControls = load('components/Editors/ManagerControls.tsx', {
+      react: mockedReact,
+      'react-native': native,
+      '@expo/vector-icons/Ionicons': () => null,
+      '../../constants/theme': load('constants/theme.ts'),
+    });
+    const CatalogueView = load('components/Catalogue/CatalogueView.tsx', {
+      react: mockedReact,
+      'react-native': { ...native, useWindowDimensions: () => ({ width: 1280, height: 900 }) },
+      '@react-native-async-storage/async-storage': { getItem: async () => null, setItem: async () => {} },
+      '@expo/vector-icons/Ionicons': () => null,
+      '../../constants/theme': load('constants/theme.ts'),
+      '../Thumbnail': () => React.createElement(native.Text, null, 'Preview'),
+      '../Editors/FormPanel': ({ children }) => React.createElement(native.View, null, children),
+      '../Editors/ManagerControls': ManagerControls,
+    });
     const Manager = load('components/Editors/Objects/ObjectBrowser.tsx', {
       react: mockedReact, 'react-native': { ...native, useWindowDimensions: () => ({ width: 1280, height: 900 }) },
       '../../../services/AccessContext': { useAccess: () => ({ canManageApplication: false }) },
       '../../../services/AuthContext': { useAuth: () => ({ backendUserId: 'user', selectedWorkspaceId: 'workspace' }) },
       '../../../services/materialParts': parts,
       '../../../services/thumbnailCapture': { createThumbnailCaptureApi: () => ({}) },
-      '../../Thumbnail': () => React.createElement(native.Text, null, 'Preview'),
+      '../../Catalogue/CatalogueView': CatalogueView,
       '@/constants/theme': load('constants/theme.ts'),
       './ObjectEditor': () => { throw new Error('An inactive editor should not occupy the module catalog.'); },
     }).default;
     return renderToStaticMarkup(React.createElement(Manager, { objects: models, categories: [], onRefresh: () => {} }));
   }
   const html = render();
-  assert.ok(html.includes('Módulos'));
+  assert.ok(html.includes('módulos'));
   assert.ok(html.includes('Counter'));
   assert.ok(html.includes('Cupboard'));
   assert.ok(html.includes('3 piezas'));

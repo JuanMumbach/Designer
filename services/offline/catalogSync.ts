@@ -19,6 +19,7 @@ import {
   Workspace,
 } from '../api';
 import { parseObjectProperties } from '../useFurnitureModels';
+import { getModelUnitScale, resolveModelUnit } from '../modelUnits';
 import { resolveGeometryType } from '../parametricModel';
 import { applyCatalogDeltaToSnapshot } from './inMemoryStore';
 import { assetStore, localStore, networkMonitor } from './index';
@@ -150,6 +151,14 @@ export function buildObjectTemplatesFromSnapshot(snapshot: CatalogSnapshot): Obj
       : resolvedGeometryType === 'parametric'
         ? { ...(parsedProps ?? {}), geometryType: 'parametric' as const }
         : parsedProps;
+    const modelUnit =
+      resolvedGeometryType === 'glb'
+        ? (typeof resolveModelUnit === 'function' ? resolveModelUnit(mergedProps) : 'cm')
+        : undefined;
+    const modelUnitScale =
+      resolvedGeometryType === 'glb'
+        ? (typeof getModelUnitScale === 'function' ? getModelUnitScale(modelUnit) : 0.01)
+        : undefined;
 
     templates.push({
       id: model.id,
@@ -163,6 +172,8 @@ export function buildObjectTemplatesFromSnapshot(snapshot: CatalogSnapshot): Obj
       categoryId: model.categoryId || undefined,
       variants: version.variants,
       objectProperties: mergedProps,
+      ...(modelUnit ? { modelUnit } : {}),
+      ...(modelUnitScale !== undefined ? { modelUnitScale } : {}),
     });
   }
   return templates;

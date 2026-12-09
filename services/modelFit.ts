@@ -34,20 +34,3 @@ export function measureModelSizeInParent(model: THREE.Object3D): THREE.Vector3 |
   if (!(size.x > 0) || !(size.y > 0) || !(size.z > 0)) return null;
   return size;
 }
-
-export function fitScaleFromSize(
-  size: THREE.Vector3 | null,
-  dimensions: [number, number, number]
-): [number, number, number] | null {
-  if (!size) return null;
-  if (!dimensions.every(value => Number.isFinite(value) && value > 0)) return null;
-
-  const scale: [number, number, number] = [
-    dimensions[0] / size.x,
-    dimensions[1] / size.y,
-    dimensions[2] / size.z,
-  ];
-
-  if (!scale.every(value => Number.isFinite(value) && value > 0)) return null;
-  return scale;
-}

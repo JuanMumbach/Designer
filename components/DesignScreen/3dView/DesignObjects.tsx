@@ -10,6 +10,7 @@ import {
 import { MaterialMeta, MaterialType, ObjectMaterialType, ObjectProperties } from '../../../services/api';
 import { resolveInstanceOverrides } from '../../../services/designMaterialDefaults';
 import { MaterialSlotInfo } from '../../../services/materialSlots';
+import { getModelUnitScale, ModelUnit, resolveModelUnit, resolveModelUnitScale } from '../../../services/modelUnits';
 import { isHandleVariant, isHandleVariantGroup, parseVariantProperties } from '../../../services/variants';
 import { DesignObject3D } from './remote3dModel';
 import { Room3dProps } from './Room3d';
@@ -26,6 +27,8 @@ export interface ObjectTemplate {
     variantOf?: string;
     categoryId?: string;
     objectProperties?: ObjectProperties;
+    modelUnit?: ModelUnit;
+    modelUnitScale?: number;
     variants?: import('../../../services/variants').ObjectVariant[];
     selectedVariants?: Record<string, string | null>;
 }
@@ -88,6 +91,8 @@ export interface DesignObject {
     color: string;
     modelUrl: string;
     objectProperties?: ObjectProperties;
+    modelUnit?: ModelUnit;
+    modelUnitScale?: number;
     variants?: import('../../../services/variants').ObjectVariant[];
     selectedVariants?: Record<string, string | null>;
     slots?: MaterialSlotInfo[];
@@ -114,6 +119,8 @@ export function createDesignObject(template: ObjectTemplate, position?: [number,
             }
         }
     }
+    const resolvedUnit = template.modelUnit ?? resolveModelUnit(template.objectProperties);
+    const resolvedScale = template.modelUnitScale ?? getModelUnitScale(resolvedUnit);
     return {
         id: generateUUID(),
         modelId: template.id,
@@ -125,6 +132,8 @@ export function createDesignObject(template: ObjectTemplate, position?: [number,
         color: getRandomColor(),
         modelUrl: template.modelUrl,
         objectProperties: template.objectProperties,
+        modelUnit: resolvedUnit,
+        modelUnitScale: resolvedScale,
         variants: template.variants,
         selectedVariants: Object.keys(initialSelectedVariants).length > 0
             ? initialSelectedVariants
@@ -152,6 +161,8 @@ export function duplicateDesignObject(
         color: object.color,
         modelUrl: object.modelUrl,
         objectProperties: object.objectProperties ? { ...object.objectProperties } : undefined,
+        modelUnit: object.modelUnit,
+        modelUnitScale: object.modelUnitScale,
         variants: object.variants ? object.variants.map(v => ({ ...v })) : undefined,
         selectedVariants: object.selectedVariants ? { ...object.selectedVariants } : undefined,
         slots: object.slots ? object.slots.map(s => ({ ...s })) : undefined,
@@ -491,7 +502,7 @@ export default function DesignObjectsRenderer({
                              origin={origin}
                              dimensions={obj.dimensions}
                              modelUrl={obj.modelUrl}
-                             modelScale={0.1}
+                             modelScale={obj.modelUnitScale ?? resolveModelUnitScale(obj.objectProperties, obj.modelUnit)}
                              rotation={obj.rotation}
                              isSelected={obj.id === movingObjectId}
                              onObjectEdited={onObjectEdited}

@@ -32,6 +32,7 @@ import { Room3dProps } from "./DesignScreen/3dView/Room3d";
 import { ActiveMeasurementEdit, MeasurementSide } from "./DesignScreen/3dViewOverlay/EditMeasurementModal";
 import { emptyBudgetSettings, ModelBudgetEntry } from '../services/budget';
 import { MaterialPart } from '../services/materialParts';
+import { getModelUnitScale, resolveModelUnit } from '../services/modelUnits';
 import { evaluateParametricModel, resolveGeometryType, resolveParametricValues } from '../services/parametricModel';
 import { loadParametricModelFromUri } from '../services/parametricLoader';
 import {
@@ -100,6 +101,24 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
           template.objectProperties?.defaultVariants ?? obj.objectProperties?.defaultVariants;
         const nextGeometryType =
           template.objectProperties?.geometryType ?? obj.objectProperties?.geometryType;
+        const nextUnit =
+          template.objectProperties?.unit ?? obj.objectProperties?.unit;
+        const nextModelUnit =
+          template.modelUnit ??
+          (nextGeometryType !== 'parametric'
+            ? resolveModelUnit(template.objectProperties ?? obj.objectProperties, obj.modelUnit)
+            : obj.modelUnit);
+        const nextModelUnitScale =
+          template.modelUnitScale ??
+          (nextModelUnit ? getModelUnitScale(nextModelUnit) : obj.modelUnitScale);
+        const isGlbObj =
+          resolveGeometryType(template.objectProperties ?? obj.objectProperties, nextModelUrl) === 'glb';
+        const hasValidTemplateDims =
+          template.width > 0 && template.height > 0 && template.depth > 0;
+        const nextDimensions: [number, number, number] =
+          isGlbObj && hasValidTemplateDims
+            ? [template.width, template.height, template.depth]
+            : obj.dimensions;
         const nextMovingBehaviour =
           template.objectProperties?.movingBehaviour ?? obj.objectProperties?.movingBehaviour;
         const nextMountType =
@@ -113,6 +132,12 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
         if (
           nextModelUrl === obj.modelUrl &&
           nextVariants === obj.variants &&
+          nextModelUnit === obj.modelUnit &&
+          nextModelUnitScale === obj.modelUnitScale &&
+          nextDimensions[0] === obj.dimensions[0] &&
+          nextDimensions[1] === obj.dimensions[1] &&
+          nextDimensions[2] === obj.dimensions[2] &&
+          nextUnit === obj.objectProperties?.unit &&
           nextDefaultVariants === obj.objectProperties?.defaultVariants &&
           nextGeometryType === obj.objectProperties?.geometryType &&
           nextMovingBehaviour === obj.objectProperties?.movingBehaviour &&
@@ -127,9 +152,13 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
         return {
           ...obj,
           modelUrl: nextModelUrl,
+          dimensions: nextDimensions,
           variants: nextVariants,
+          ...(nextModelUnit ? { modelUnit: nextModelUnit } : {}),
+          ...(nextModelUnitScale !== undefined ? { modelUnitScale: nextModelUnitScale } : {}),
           objectProperties: {
             ...(obj.objectProperties ?? {}),
+            ...(nextUnit !== undefined ? { unit: nextUnit } : {}),
             ...(nextDefaultVariants !== undefined ? { defaultVariants: nextDefaultVariants } : {}),
             ...(nextGeometryType !== undefined ? { geometryType: nextGeometryType } : {}),
             ...(nextMovingBehaviour !== undefined ? { movingBehaviour: nextMovingBehaviour } : {}),
@@ -278,18 +307,49 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
   };
 
   const applyProjectData = useCallback(async (projectData: ProjectStateDTO, generation = ++projectLoadGenerationRef.current) => {
-    const getModelUrl = async (modelId: string, version: number) => {
-      const template = objectTemplates.find(t => t.id === modelId && t.version === version);
-      if (template) return template.modelUrl;
+    const getCatalogModelMeta = async (modelId: string, version: number) => {
+      const exactTemplate = objectTemplates.find(t => t.id === modelId && t.version === version);
+      if (exactTemplate) {
+        return {
+          modelUrl: exactTemplate.modelUrl,
+          dimensions: [exactTemplate.width, exactTemplate.height, exactTemplate.depth] as [number, number, number],
+          objectProperties: exactTemplate.objectProperties,
+          modelUnit: exactTemplate.modelUnit,
+          modelUnitScale: exactTemplate.modelUnitScale,
+        };
+      }
       try {
         const storedVersion = await getObjectVersionOfflineFirst(modelId, version);
-        return storedVersion.fileURL;
+        const parsedProps = parseObjectProperties(storedVersion.objectProperties);
+        const resolvedGeom = resolveGeometryType(parsedProps, storedVersion.fileURL);
+        const modelUnit = resolvedGeom === 'glb' ? resolveModelUnit(parsedProps) : undefined;
+        const modelUnitScale = resolvedGeom === 'glb' ? getModelUnitScale(modelUnit) : undefined;
+        return {
+          modelUrl: storedVersion.fileURL,
+          dimensions: [storedVersion.sizeX, storedVersion.sizeY, storedVersion.sizeZ] as [number, number, number],
+          objectProperties: parsedProps,
+          modelUnit,
+          modelUnitScale,
+        };
       } catch {
-        return objectTemplates.find(t => t.id === modelId)?.modelUrl;
+        const fallbackTemplate = objectTemplates.find(t => t.id === modelId);
+        if (!fallbackTemplate) return undefined;
+        return {
+          modelUrl: fallbackTemplate.modelUrl,
+          dimensions: [fallbackTemplate.width, fallbackTemplate.height, fallbackTemplate.depth] as [number, number, number],
+          objectProperties: fallbackTemplate.objectProperties,
+          modelUnit: fallbackTemplate.modelUnit,
+          modelUnitScale: fallbackTemplate.modelUnitScale,
+        };
       }
     };
 
-    const { room, objects, globalMaterials: loadedGlobalMaterials, defaultHandleType: loadedDefaultHandle, budgetSettings: loadedBudget, savedViews: loadedSavedViews } = await deserializeProjectState(projectData, getModelUrl);
+    const getModelUrl = async (modelId: string, version: number) => {
+      const meta = await getCatalogModelMeta(modelId, version);
+      return meta?.modelUrl;
+    };
+
+    const { room, objects, globalMaterials: loadedGlobalMaterials, defaultHandleType: loadedDefaultHandle, budgetSettings: loadedBudget, savedViews: loadedSavedViews } = await deserializeProjectState(projectData, getModelUrl, getCatalogModelMeta);
     if (generation !== projectLoadGenerationRef.current) return;
     setIsProjectLoading(false);
     projectLoadedRef.current = true;
@@ -378,10 +438,11 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
       const template =
         objectTemplates.find(t => t.id === obj.modelId && t.version === obj.version) ??
         objectTemplates.find(t => t.id === obj.modelId);
-      if (template?.variants || template?.objectProperties) {
+      if (template?.variants || template?.objectProperties || template?.modelUnit) {
         const mergedProps = {
           ...(template.objectProperties ?? {}),
           ...(obj.objectProperties ?? {}),
+          ...(template.objectProperties?.unit ? { unit: template.objectProperties.unit } : {}),
           ...(template.objectProperties?.geometryType ? { geometryType: template.objectProperties.geometryType } : {}),
           ...(template.objectProperties?.defaultVariants ? { defaultVariants: template.objectProperties.defaultVariants } : {}),
           ...(template.objectProperties?.mountType ? { mountType: template.objectProperties.mountType } : {}),
@@ -393,6 +454,8 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
           {
             ...obj,
             ...(template.variants ? { variants: template.variants } : {}),
+            ...(template.modelUnit ? { modelUnit: template.modelUnit } : {}),
+            ...(template.modelUnitScale !== undefined ? { modelUnitScale: template.modelUnitScale } : {}),
             objectProperties: Object.keys(mergedProps).length > 0 ? mergedProps : obj.objectProperties,
           },
           template.variants ?? obj.variants,
@@ -406,6 +469,7 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
         const mergedProps = {
           ...(parsedProps ?? {}),
           ...(obj.objectProperties ?? {}),
+          ...(parsedProps?.unit ? { unit: parsedProps.unit } : {}),
           ...(parsedProps?.geometryType ? { geometryType: parsedProps.geometryType } : {}),
           ...(parsedProps?.defaultVariants ? { defaultVariants: parsedProps.defaultVariants } : {}),
           ...(parsedProps?.mountType ? { mountType: parsedProps.mountType } : {}),
@@ -413,11 +477,16 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
           ...(parsedProps?.countertopParts ? { countertopParts: parsedProps.countertopParts } : {}),
           ...(parsedProps?.excludedCountertopParts ? { excludedCountertopParts: parsedProps.excludedCountertopParts } : {}),
         };
-        if (v?.variants || Object.keys(mergedProps).length > 0) {
+        const isGlb = resolveGeometryType(mergedProps, v?.fileURL ?? obj.modelUrl) === 'glb';
+        const modelUnit = isGlb ? resolveModelUnit(mergedProps) : undefined;
+        const modelUnitScale = isGlb ? getModelUnitScale(modelUnit) : undefined;
+        if (v?.variants || Object.keys(mergedProps).length > 0 || modelUnit) {
           const nextObj = stripSeededHandleDefaults(
             {
               ...obj,
               ...(v?.variants ? { variants: v.variants } : {}),
+              ...(modelUnit ? { modelUnit } : {}),
+              ...(modelUnitScale !== undefined ? { modelUnitScale } : {}),
               objectProperties: Object.keys(mergedProps).length > 0 ? mergedProps : obj.objectProperties,
             },
             v?.variants ?? obj.variants,

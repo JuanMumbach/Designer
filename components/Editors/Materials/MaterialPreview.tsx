@@ -86,6 +86,7 @@ function TexturePlane({
 
 export default function MaterialPreview({
   modelUrl,
+  modelScale,
   textureUri,
   selectedSlot,
   onSlotsDiscovered,
@@ -95,6 +96,7 @@ export default function MaterialPreview({
   dimensions,
 }: {
   modelUrl: string | null;
+  modelScale?: number;
   textureUri: string | null;
   selectedSlot: number | null;
   onSlotsDiscovered: (slots: MaterialSlotInfo[]) => void;
@@ -290,7 +292,7 @@ export default function MaterialPreview({
                 </Box>
               }
             >
-              <Gltf ref={handleGltfReady} src={modelUrl} scale={0.01} />
+              <Gltf ref={handleGltfReady} src={modelUrl} scale={modelScale ?? 0.01} />
             </Suspense>
           )}
           {!modelUrl && (<TexturePlane textureUri={processedTextureUri} scaleU={scaleU} scaleV={scaleV} />)}

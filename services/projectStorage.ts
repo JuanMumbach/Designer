@@ -10,6 +10,9 @@ import { BudgetSettings, emptyBudgetSettings, ModelBudgetEntry, validateBudgetEn
 import { CountertopPartOverride } from './countertopSurfaces';
 import { SavedView } from './currentProject';
 import { MaterialPart, validateMaterialParts } from './materialParts';
+import { getModelUnitScale, ModelUnit, resolveModelUnit } from './modelUnits';
+import { resolveGeometryType } from './parametricModel';
+import { parseObjectProperties } from './useFurnitureModels';
 
 export interface ProjectMetadata {
   version: string;
@@ -167,9 +170,26 @@ export function serializeProjectState(
   };
 }
 
+export interface CatalogModelMeta {
+  modelUrl?: string;
+  dimensions?: [number, number, number];
+  objectProperties?: import('@/services/api').ObjectProperties | string;
+  modelUnit?: ModelUnit;
+  modelUnitScale?: number;
+}
+
+function isValidDimensionsTuple(dims: unknown): dims is [number, number, number] {
+  return (
+    Array.isArray(dims) &&
+    dims.length === 3 &&
+    dims.every((v) => typeof v === 'number' && Number.isFinite(v) && v > 0)
+  );
+}
+
 export async function deserializeProjectState(
   dto: ProjectStateDTO,
-  getModelUrl: (modelId: string, version: number) => Promise<string | undefined>
+  getModelUrl: (modelId: string, version: number) => Promise<string | undefined>,
+  getCatalogModelMeta?: (modelId: string, version: number) => Promise<CatalogModelMeta | undefined>
 ): Promise<{
   room: Room3dProps;
   objects: DesignObject[];
@@ -183,7 +203,10 @@ export async function deserializeProjectState(
   const objects = await Promise.all(dto.instances.map(async (inst) => {
     if (inst.materialParts !== undefined && validateMaterialParts(inst.materialParts)) throw new Error('Invalid module material parts.');
     if (inst.budgetEntries !== undefined && (!Array.isArray(inst.budgetEntries) || validateBudgetEntries(inst.budgetEntries))) throw new Error('Invalid module budget entries.');
-    const modelUrl = await getModelUrl(inst.modelId, inst.version);
+    const catalogMeta = getCatalogModelMeta
+      ? await getCatalogModelMeta(inst.modelId, inst.version)
+      : undefined;
+    const modelUrl = catalogMeta?.modelUrl ?? (await getModelUrl(inst.modelId, inst.version));
 
     const legacyOverrides: MaterialOverrides = {};
     for (const ov of inst.textureOverrides ?? []) {
@@ -224,6 +247,53 @@ export async function deserializeProjectState(
       };
     })();
 
+    const parsedCatalogProps =
+      typeof parseObjectProperties === 'function'
+        ? parseObjectProperties(catalogMeta?.objectProperties)
+        : typeof catalogMeta?.objectProperties === 'object'
+          ? catalogMeta.objectProperties
+          : undefined;
+    const parsedInstProps =
+      typeof parseObjectProperties === 'function'
+        ? parseObjectProperties(inst.objectProperties)
+        : typeof inst.objectProperties === 'object'
+          ? inst.objectProperties
+          : undefined;
+    const effectiveObjectProperties = parsedCatalogProps || parsedInstProps
+      ? {
+          ...(parsedCatalogProps ?? {}),
+          ...(parsedInstProps ?? {}),
+          ...(parsedCatalogProps?.unit ? { unit: parsedCatalogProps.unit } : {}),
+          ...(parsedCatalogProps?.geometryType ? { geometryType: parsedCatalogProps.geometryType } : {}),
+        }
+      : inst.objectProperties;
+
+    const geometryType =
+      typeof resolveGeometryType === 'function'
+        ? resolveGeometryType(effectiveObjectProperties, modelUrl || '')
+        : effectiveObjectProperties?.geometryType === 'parametric'
+          ? 'parametric'
+          : 'glb';
+
+    const fallbackDims: [number, number, number] = isValidDimensionsTuple(inst.scale)
+      ? [inst.scale[0], inst.scale[1], inst.scale[2]]
+      : [1, 1, 1];
+    const resolvedDimensions: [number, number, number] =
+      geometryType === 'glb' && isValidDimensionsTuple(catalogMeta?.dimensions)
+        ? [catalogMeta.dimensions[0], catalogMeta.dimensions[1], catalogMeta.dimensions[2]]
+        : fallbackDims;
+
+    const resolvedModelUnit =
+      geometryType === 'glb'
+        ? catalogMeta?.modelUnit ??
+          (typeof resolveModelUnit === 'function' ? resolveModelUnit(effectiveObjectProperties) : 'cm')
+        : undefined;
+    const resolvedModelUnitScale =
+      geometryType === 'glb'
+        ? catalogMeta?.modelUnitScale ??
+          (typeof getModelUnitScale === 'function' ? getModelUnitScale(resolvedModelUnit) : 0.01)
+        : undefined;
+
     return {
       ...(inst.materialParts !== undefined ? { materialParts: inst.materialParts } : {}),
       ...(inst.budgetEntries !== undefined ? { budgetEntries: inst.budgetEntries } : {}),
@@ -233,10 +303,12 @@ export async function deserializeProjectState(
       name: inst.name,
       position: inst.position,
       rotation: inst.rotation[1],
-      dimensions: inst.scale,
+      dimensions: resolvedDimensions,
       color: inst.color || '#ffffff',
       modelUrl: modelUrl || '',
-      objectProperties: inst.objectProperties,
+      objectProperties: effectiveObjectProperties,
+      ...(resolvedModelUnit ? { modelUnit: resolvedModelUnit } : {}),
+      ...(resolvedModelUnitScale !== undefined ? { modelUnitScale: resolvedModelUnitScale } : {}),
       materialOverrides,
       hidden: inst.hidden,
       backsplash: inst.backsplash,

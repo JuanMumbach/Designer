@@ -40,6 +40,14 @@ import {
   serializePartListSegment,
 } from '../../../services/countertopSurfaces';
 import { extractGlbParts, GlbPart, readGlbBytes } from '../../../services/glbParts';
+import {
+  DEFAULT_LEGACY_MODEL_UNIT,
+  getModelUnitScale,
+  ModelUnit,
+  parseModelUnitSegment,
+  serializeModelUnitSegment,
+  suggestModelUnitFromBoundingSize,
+} from '../../../services/modelUnits';
 import { ObjectVariant, parseDefaultVariantsSegment, resolveActiveVariants } from '../../../services/variants';
 import {
   createDefaultParametricDefinition,
@@ -88,6 +96,7 @@ function parseInitialProperties(props: string, fileURL?: string): {
   behaviour: string;
   geometryType: GeometryType;
   hadExplicitGlb: boolean;
+  modelUnit: ModelUnit;
   mountType: CountertopMountType;
   cutout?: CountertopCutoutSpec;
   countertopParts: string[];
@@ -97,6 +106,7 @@ function parseInitialProperties(props: string, fileURL?: string): {
   let behaviour = '';
   let explicitGeometryType: GeometryType | undefined;
   let hadExplicitGlb = false;
+  let modelUnit: ModelUnit = DEFAULT_LEGACY_MODEL_UNIT;
   let mountType: CountertopMountType = 'top-mount';
   let cutout: CountertopCutoutSpec | undefined;
   let countertopParts: string[] = [];
@@ -140,6 +150,9 @@ function parseInitialProperties(props: string, fileURL?: string): {
       countertopParts = parsePartListSegment(value);
     } else if (key === 'excluded-countertop-parts' || key === 'excludedcountertopparts') {
       excludedCountertopParts = parsePartListSegment(value);
+    } else if (key === 'unit' || key === 'model-unit' || key === 'modelunit') {
+      const parsedUnit = parseModelUnitSegment(trimmed);
+      if (parsedUnit) modelUnit = parsedUnit;
     } else {
       otherSegments.push(trimmed);
     }
@@ -149,6 +162,7 @@ function parseInitialProperties(props: string, fileURL?: string): {
     behaviour,
     geometryType: explicitGeometryType ?? resolveGeometryType(props, fileURL),
     hadExplicitGlb,
+    modelUnit,
     mountType,
     cutout,
     countertopParts,
@@ -176,6 +190,9 @@ interface ObjectEditorProps {
     preview: { definition: ParametricModelDefinition; values?: Record<string, number> } | null
   ) => void;
   onCutoutPreviewChange?: (preview: CutoutPreviewConfig | null) => void;
+  onModelUnitChange?: (unit: ModelUnit) => void;
+  onDimensionsChange?: (dimensions: [number, number, number] | undefined) => void;
+  measuredDimensions?: [number, number, number] | null;
   materialTypes?: MaterialType[];
   objectId?: string;
   onHighlightSlot?: (slot: number | null) => void;
@@ -200,6 +217,9 @@ export default function ObjectEditor({
   onPreviewVariantsChange,
   onParametricPreviewChange,
   onCutoutPreviewChange,
+  onModelUnitChange,
+  onDimensionsChange,
+  measuredDimensions,
   materialTypes,
   objectId,
   onHighlightSlot,
@@ -248,9 +268,12 @@ export default function ObjectEditor({
   }, [objectId, onPreviewVariantsChange, variantsReloadKey]);
   const [categoryId, setCategoryId] = useState(initial?.categoryId ?? '');
   const [fileURL, setFileURL] = useState(initial?.fileURL ?? '');
-  const [sizeX, setSizeX] = useState(initial?.sizeX ?? '1');
-  const [sizeY, setSizeY] = useState(initial?.sizeY ?? '1');
-  const [sizeZ, setSizeZ] = useState(initial?.sizeZ ?? '1');
+  const [sizeX, setSizeX] = useState(initial?.sizeX ?? '');
+  const [sizeY, setSizeY] = useState(initial?.sizeY ?? '');
+  const [sizeZ, setSizeZ] = useState(initial?.sizeZ ?? '');
+  const pendingAutoDetectUnitRef = React.useRef(false);
+  const isNewGlbUploadRef = React.useRef(!isEdit);
+  const hasManualSizeEditsRef = React.useRef(false);
   const parsedInitial = parseInitialProperties(initial?.objectProperties ?? '', initial?.fileURL);
   const [geometryType, setGeometryType] = useState<GeometryType>(parsedInitial.geometryType);
   const [parametricDef, setParametricDef] = useState<ParametricModelDefinition>(() =>
@@ -263,12 +286,9 @@ export default function ObjectEditor({
   const [selectedBehaviour, setSelectedBehaviour] = useState(
     parsedInitial.behaviour
   );
-  const initialDims: [number, number, number] = [
-    parseNumericDraft(initial?.sizeX ?? '0.6', 0.6) || 0.6,
-    parseNumericDraft(initial?.sizeY ?? '0.2', 0.2) || 0.2,
-    parseNumericDraft(initial?.sizeZ ?? '0.5', 0.5) || 0.5,
-  ];
-  const initialCutout = parsedInitial.cutout ?? createDefaultCutoutSpec(initialDims);
+  const initialCutout = parsedInitial.cutout ?? createDefaultCutoutSpec();
+  const [modelUnit, setModelUnit] = useState<ModelUnit>(parsedInitial.modelUnit);
+  const hasInitializedCutoutFromModelRef = React.useRef(Boolean(parsedInitial.cutout));
   const [mountType, setMountType] = useState<CountertopMountType>(parsedInitial.mountType);
   const [cutoutShape, setCutoutShape] = useState<CountertopCutoutShape>(initialCutout.shape);
   const [cutoutWidth, setCutoutWidth] = useState(String(initialCutout.width));
@@ -379,13 +399,9 @@ export default function ObjectEditor({
       return;
     }
     if (geometryType === 'glb' && selectedBehaviour === 'countertop') {
-      const dimX = Math.max(0.01, parseNumericDraft(sizeX, 1));
-      const dimY = Math.max(0.01, parseNumericDraft(sizeY, 1));
-      const dimZ = Math.max(0.01, parseNumericDraft(sizeZ, 1));
       onCutoutPreviewChange?.({
         mountType,
         cutout: currentCutoutSpec,
-        targetDimensions: [dimX, dimY, dimZ],
       });
     } else {
       onCutoutPreviewChange?.(null);
@@ -396,9 +412,6 @@ export default function ObjectEditor({
     selectedBehaviour,
     mountType,
     currentCutoutSpec,
-    sizeX,
-    sizeY,
-    sizeZ,
     onCutoutPreviewChange,
   ]);
 
@@ -436,12 +449,75 @@ export default function ObjectEditor({
     }
   };
 
+  useEffect(() => {
+    onModelUnitChange?.(modelUnit);
+  }, [modelUnit, onModelUnitChange]);
+
+  useEffect(() => {
+    if (geometryType !== 'glb') {
+      onDimensionsChange?.(undefined);
+      return;
+    }
+    const sx = parseNumericDraft(sizeX, 0);
+    const sy = parseNumericDraft(sizeY, 0);
+    const sz = parseNumericDraft(sizeZ, 0);
+    if (sx > 0 && sy > 0 && sz > 0) {
+      onDimensionsChange?.([sx, sy, sz]);
+    } else {
+      onDimensionsChange?.(undefined);
+    }
+  }, [geometryType, sizeX, sizeY, sizeZ, onDimensionsChange]);
+
+  useEffect(() => {
+    if (geometryType !== 'glb' || !measuredDimensions) return;
+
+    if (pendingAutoDetectUnitRef.current) {
+      pendingAutoDetectUnitRef.current = false;
+      const currentScale = getModelUnitScale(modelUnit);
+      const rawExtents: [number, number, number] = [
+        measuredDimensions[0] / currentScale,
+        measuredDimensions[1] / currentScale,
+        measuredDimensions[2] / currentScale,
+      ];
+      const suggested = suggestModelUnitFromBoundingSize(rawExtents);
+      if (suggested !== modelUnit) {
+        setModelUnit(suggested);
+        return;
+      }
+    }
+
+    if (isNewGlbUploadRef.current && !hasManualSizeEditsRef.current) {
+      setSizeX(String(measuredDimensions[0]));
+      setSizeY(String(measuredDimensions[1]));
+      setSizeZ(String(measuredDimensions[2]));
+    }
+  }, [geometryType, measuredDimensions, modelUnit]);
+
+  useEffect(() => {
+    if (
+      geometryType === 'glb' &&
+      selectedBehaviour === 'countertop' &&
+      !hasInitializedCutoutFromModelRef.current &&
+      measuredDimensions
+    ) {
+      hasInitializedCutoutFromModelRef.current = true;
+      const round3 = (n: number) => Math.round(n * 1000) / 1000;
+      const w = Math.max(0.05, round3(measuredDimensions[0] * 0.92));
+      const d = Math.max(0.05, round3(measuredDimensions[2] * 0.92));
+      setCutoutWidth(String(w));
+      setCutoutDepth(String(d));
+    }
+  }, [geometryType, selectedBehaviour, measuredDimensions]);
+
   const handlePickFile = async () => {
     const file = await DocumentPicker.getDocumentAsync({
       type: '*/*',
       copyToCacheDirectory: true,
     });
     if (file.canceled) return;
+    pendingAutoDetectUnitRef.current = true;
+    isNewGlbUploadRef.current = true;
+    hasManualSizeEditsRef.current = false;
     setPickedFile({
       uri: file.assets[0].uri,
       name: file.assets[0].name,
@@ -479,9 +555,9 @@ export default function ObjectEditor({
     setSaving(true);
     try {
       let finalUrl = fileURL.trim();
-      let finalSizeX = sizeX || '1';
-      let finalSizeY = sizeY || '1';
-      let finalSizeZ = sizeZ || '1';
+      let finalSizeX = sizeX.trim() || (measuredDimensions ? String(measuredDimensions[0]) : '1');
+      let finalSizeY = sizeY.trim() || (measuredDimensions ? String(measuredDimensions[1]) : '1');
+      let finalSizeZ = sizeZ.trim() || (measuredDimensions ? String(measuredDimensions[2]) : '1');
       let finalParts = materialBreakdown.parts;
       let savedParametricDef: ParametricModelDefinition | undefined;
 
@@ -534,8 +610,12 @@ export default function ObjectEditor({
       const parts: string[] = [];
       if (geometryType === 'parametric') {
         parts.push('geometryType:parametric');
-      } else if (parsedInitial.hadExplicitGlb) {
-        parts.push('geometryType:glb');
+      } else {
+        if (parsedInitial.hadExplicitGlb) {
+          parts.push('geometryType:glb');
+        }
+        const unitSeg = serializeModelUnitSegment(modelUnit);
+        if (unitSeg) parts.push(unitSeg);
       }
       if (selectedBehaviour) {
         parts.push(`moving-behavior:${selectedBehaviour}`);
@@ -861,10 +941,64 @@ export default function ObjectEditor({
                 </Pressable>
               </View>
             </View>
-            <View style={formStyles.row}>
-              {renderSizeField('Ancho (X)', sizeX, setSizeX)}
-              {renderSizeField('Alto (Y)', sizeY, setSizeY)}
-              {renderSizeField('Prof. (Z)', sizeZ, setSizeZ)}
+            <View style={styles.unitSectionCard}>
+              <Text style={styles.unitSectionTitle}>Unidad del modelo (.glb)</Text>
+              <View style={styles.unitSegmentedRow}>
+                {(['mm', 'cm', 'm'] as ModelUnit[]).map((u) => {
+                  const active = modelUnit === u;
+                  return (
+                    <Pressable
+                      key={u}
+                      style={[styles.unitSegmentBtn, active && styles.unitSegmentBtnActive]}
+                      onPress={() => setModelUnit(u)}
+                    >
+                      <Text style={[styles.unitSegmentText, active && styles.unitSegmentTextActive]}>
+                        {u}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              {measuredDimensions && (
+                <Text style={styles.measuredReadout}>
+                  Modelo 3D: {measuredDimensions[0]} × {measuredDimensions[1]} × {measuredDimensions[2]} m
+                </Text>
+              )}
+            </View>
+            <View style={styles.collisionSectionCard}>
+              <View style={styles.collisionHeaderRow}>
+                <Text style={styles.collisionSectionTitle}>Caja de encastre y colisión (m)</Text>
+                {measuredDimensions && (
+                  <Pressable
+                    style={styles.fitToModelBtn}
+                    onPress={() => {
+                      hasManualSizeEditsRef.current = false;
+                      setSizeX(String(measuredDimensions[0]));
+                      setSizeY(String(measuredDimensions[1]));
+                      setSizeZ(String(measuredDimensions[2]));
+                    }}
+                  >
+                    <Text style={styles.fitToModelBtnText}>Ajustar al modelo 3D</Text>
+                  </Pressable>
+                )}
+              </View>
+              <Text style={formStyles.hint}>
+                Define los límites de encastre y colisión en metros. No escala el modelo 3D.
+              </Text>
+              <View style={formStyles.row}>
+                {renderSizeField('Ancho (X)', sizeX, (v) => {
+                  hasManualSizeEditsRef.current = true;
+                  setSizeX(v);
+                })}
+                {renderSizeField('Alto (Y)', sizeY, (v) => {
+                  hasManualSizeEditsRef.current = true;
+                  setSizeY(v);
+                })}
+                {renderSizeField('Prof. (Z)', sizeZ, (v) => {
+                  hasManualSizeEditsRef.current = true;
+                  setSizeZ(v);
+                })}
+              </View>
             </View>
             {selectedBehaviour !== 'countertop' && (
               <View style={styles.countertopSectionCard}>
@@ -1283,6 +1417,81 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: COLORS.dangerStrong,
     marginBottom: 8,
+  },
+  unitSectionCard: {
+    marginTop: 10,
+    padding: 12,
+    borderRadius: 10,
+    backgroundColor: '#f8fafc',
+    borderWidth: 1,
+    borderColor: '#e2e8f0',
+    gap: 8,
+  },
+  unitSectionTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#0f172a',
+  },
+  unitSegmentedRow: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  unitSegmentBtn: {
+    flex: 1,
+    paddingVertical: 7,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    backgroundColor: '#ffffff',
+    alignItems: 'center',
+  },
+  unitSegmentBtnActive: {
+    backgroundColor: '#0f172a',
+    borderColor: '#0f172a',
+  },
+  unitSegmentText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#334155',
+  },
+  unitSegmentTextActive: {
+    color: '#ffffff',
+  },
+  measuredReadout: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: '#334155',
+  },
+  collisionSectionCard: {
+    marginTop: 10,
+    padding: 12,
+    borderRadius: 10,
+    backgroundColor: '#eff6ff',
+    borderWidth: 1,
+    borderColor: '#bfdbfe',
+    gap: 6,
+  },
+  collisionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  collisionSectionTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#1e3a8a',
+  },
+  fitToModelBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+    backgroundColor: '#2563eb',
+  },
+  fitToModelBtnText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#ffffff',
   },
   countertopSectionCard: {
     backgroundColor: COLORS.bgAlt,

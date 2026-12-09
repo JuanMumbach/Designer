@@ -621,3 +621,66 @@ test('3D preview and drag cutout guide geometry helpers support rect, roundedRec
   assert.ok(Math.abs(vol.boundingBox.max.y - 0.035) < 1e-3);
   vol.dispose();
 });
+
+test('changing sizeX/Y/Z does not alter sanitized cutout dimensions or preview cutout geometry', () => {
+  const cutout = {
+    shape: 'roundedRect',
+    width: 0.72,
+    depth: 0.44,
+    cornerRadius: 0.03,
+    offsetX: 0.05,
+    offsetZ: -0.02,
+  };
+
+  const specA = countertopSurfaces.sanitizeCutoutSpec(cutout, [0.8, 0.2, 0.5]);
+  const specB = countertopSurfaces.sanitizeCutoutSpec(cutout, [2.0, 1.5, 1.2]);
+  assert.deepEqual(specA, specB);
+
+  const previewA = cutoutGuideGeometry.mapDesignCutoutToPreviewFrame(specA);
+  const previewB = cutoutGuideGeometry.mapDesignCutoutToPreviewFrame(specB);
+  assert.deepEqual(previewA, previewB);
+
+  const vol = cutoutGuideGeometry.createCutoutGuideVolumeGeometry(previewA.spec, 0.035);
+  vol.computeBoundingBox();
+  assert.ok(Math.abs((vol.boundingBox.max.x - vol.boundingBox.min.x) - 0.44) < 1e-3);
+  assert.ok(Math.abs((vol.boundingBox.max.z - vol.boundingBox.min.z) - 0.72) < 1e-3);
+  assert.ok(Math.abs((vol.boundingBox.max.y - vol.boundingBox.min.y) - 0.035) < 1e-3);
+  vol.dispose();
+});
+
+test('preview-to-design coordinate mapping aligns width, depth, +offsetX, and +offsetZ across -PI/2 design rotation', () => {
+  const designSpec = {
+    shape: 'rect',
+    width: 0.76,
+    depth: 0.46,
+    offsetX: 0.1,
+    offsetZ: 0.05,
+  };
+
+  const preview = cutoutGuideGeometry.mapDesignCutoutToPreviewFrame(designSpec);
+  assert.equal(preview.spec.width, 0.46);
+  assert.equal(preview.spec.depth, 0.76);
+  assert.equal(preview.offsetX, 0.05);
+  assert.equal(preview.offsetZ, -0.1);
+
+  // Applying the design runtime's -PI/2 Y-rotation to the preview offset must recover (+offsetX, +offsetZ)
+  const theta = -Math.PI / 2;
+  const cos = Math.cos(theta);
+  const sin = Math.sin(theta);
+  const designOffsetX = preview.offsetX * cos + preview.offsetZ * sin;
+  const designOffsetZ = -preview.offsetX * sin + preview.offsetZ * cos;
+  assert.ok(Math.abs(designOffsetX - designSpec.offsetX) < 1e-9);
+  assert.ok(Math.abs(designOffsetZ - designSpec.offsetZ) < 1e-9);
+
+  // Verify resolveFixtureWorldCutout at rotation=0 applies +offsetX and +offsetZ in the same direction
+  const world = countertopSurfaces.resolveFixtureWorldCutout(
+    [0, 0, 0],
+    0,
+    [1, 0.2, 1],
+    { cutout: designSpec }
+  );
+  assert.ok(Math.abs(world.centerX - (0.5 + 0.1)) < 1e-9);
+  assert.ok(Math.abs(world.centerZ - (0.5 + 0.05)) < 1e-9);
+  assert.equal(world.width, 0.76);
+  assert.equal(world.depth, 0.46);
+});

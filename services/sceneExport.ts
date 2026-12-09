@@ -10,7 +10,7 @@ import {
 } from '@/services/materialSlots';
 import { extractGlbParts, readGlbBytes, sanitizeNodeName } from '@/services/glbParts';
 import { assetStore } from '@/services/offline';
-import { fitScaleFromSize, measureModelSizeInParent } from '@/services/modelFit';
+import { resolveModelUnitScale } from '@/services/modelUnits';
 import { normalizeTypeName, resolveMaterialValue } from '@/services/designMaterialDefaults';
 import { ObjectMaterialType } from '@/services/api';
 import {
@@ -395,6 +395,15 @@ async function addFurnitureToScene(
 
       const slotTypes = slotTypesByModel[`${obj.modelId}:${obj.version}`] ?? null;
 
+      const uniformGlbScale =
+        obj.modelUnitScale ??
+        resolveModelUnitScale(
+          replaceVariant && /(?:^|;)\s*(?:unit|model-unit|modelunit)\s*:/i.test(replaceVariant.variantProperties)
+            ? replaceVariant.variantProperties
+            : obj.objectProperties,
+          obj.modelUnit
+        );
+
       const exportAdditiveVariant = async (
         variant: ObjectVariant,
         glbParent: THREE.Group,
@@ -426,8 +435,12 @@ async function addFurnitureToScene(
             }
           } else {
             const { group: variantGroup, bytes: variantBytes } = await loadGLBFromUrl(variant.fileURL);
+            const variantScale =
+              variant.variantProperties && /(?:^|;)\s*(?:unit|model-unit|modelunit)\s*:/i.test(variant.variantProperties)
+                ? resolveModelUnitScale(variant.variantProperties)
+                : uniformGlbScale;
             variantGroup.rotation.set(0, -Math.PI / 2, 0);
-            variantGroup.scale.set(0.01, 0.01, 0.01);
+            variantGroup.scale.set(variantScale, variantScale, variantScale);
             glbParent.add(variantGroup);
             try {
               const variantMaps = buildSlotIndexMaps(extractGlbParts(variantBytes));
@@ -468,21 +481,11 @@ async function addFurnitureToScene(
         const maps = buildSlotIndexMaps(extractGlbParts(bytes));
 
         modelGroup.rotation.set(0, -Math.PI / 2, 0);
-        modelGroup.scale.set(0.01, 0.01, 0.01);
+        modelGroup.scale.set(uniformGlbScale, uniformGlbScale, uniformGlbScale);
         container.add(modelGroup);
 
-        let targetParent: THREE.Group = container;
-        const fitScale = fitScaleFromSize(measureModelSizeInParent(modelGroup), obj.dimensions);
-        if (fitScale) {
-          const fitGroup = new THREE.Group();
-          fitGroup.scale.set(fitScale[0], fitScale[1], fitScale[2]);
-          fitGroup.add(modelGroup);
-          container.add(fitGroup);
-          targetParent = fitGroup;
-        }
-
         for (const variant of additiveMeshes) {
-          await exportAdditiveVariant(variant, targetParent, container, obj.dimensions);
+          await exportAdditiveVariant(variant, container, container, obj.dimensions);
         }
 
         await applyMaterialOverrides(modelGroup, obj.materialOverrides, materialDataById, maps, globalMaterials, slotTypes, typeToDesignSlot, obj.dimensions);

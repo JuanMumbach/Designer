@@ -22,6 +22,7 @@ import {
 } from './countertopSurfaces';
 import { networkMonitor } from './offline';
 import { getWorkspaceCatalogObjectsOfflineFirst } from './offline/catalogSync';
+import { normalizeModelUnit, serializeModelUnitSegment } from './modelUnits';
 import { parseDefaultVariantsSegment, serializeDefaultVariantsSegment } from './variants';
 
 function normalizeGeometryType(raw: unknown): 'glb' | 'parametric' | undefined {
@@ -87,6 +88,10 @@ export function parseObjectProperties(raw: unknown): ObjectProperties | undefine
   if (typeof raw !== 'string') {
     const obj = raw as Record<string, unknown>;
     const geometryType = normalizeGeometryType(obj.geometryType ?? obj['geometry-type']);
+    const unit =
+      typeof normalizeModelUnit === 'function'
+        ? normalizeModelUnit(obj.unit ?? obj.modelUnit ?? obj['model-unit'])
+        : undefined;
     const behaviour = normalizeMovingBehaviour(
       obj.movingBehaviour ??
       obj['moving-behaviour'] ??
@@ -109,6 +114,7 @@ export function parseObjectProperties(raw: unknown): ObjectProperties | undefine
 
     if (
       geometryType ||
+      unit ||
       behaviour ||
       h !== undefined ||
       defVars ||
@@ -119,6 +125,7 @@ export function parseObjectProperties(raw: unknown): ObjectProperties | undefine
     ) {
       const result: ObjectProperties = {};
       if (geometryType) result.geometryType = geometryType;
+      if (unit) result.unit = unit;
       if (behaviour) result.movingBehaviour = behaviour;
       if (h !== undefined) result.height = h;
       if (defVars) result.defaultVariants = defVars;
@@ -143,6 +150,10 @@ export function parseObjectProperties(raw: unknown): ObjectProperties | undefine
     if (key === 'geometrytype' || key === 'geometry-type') {
       const parsedGeometryType = normalizeGeometryType(value);
       if (parsedGeometryType) result.geometryType = parsedGeometryType;
+    } else if (key === 'unit' || key === 'model-unit' || key === 'modelunit') {
+      const parsedUnit =
+        typeof normalizeModelUnit === 'function' ? normalizeModelUnit(value) : undefined;
+      if (parsedUnit) result.unit = parsedUnit;
     } else if (key === 'moving-behavior' || key === 'moving-behaviour' || key === 'movingbehaviour') {
       const parsedBehaviour = normalizeMovingBehaviour(value);
       if (parsedBehaviour) result.movingBehaviour = parsedBehaviour;
@@ -177,6 +188,13 @@ export function serializeObjectProperties(
     segments.push('geometryType:parametric');
   } else if (props.geometryType === 'glb' && options?.forceGlb) {
     segments.push('geometryType:glb');
+  }
+  if (props.unit) {
+    const unitSeg =
+      typeof serializeModelUnitSegment === 'function'
+        ? serializeModelUnitSegment(props.unit)
+        : `unit:${props.unit}`;
+    if (unitSeg) segments.push(unitSeg);
   }
   if (props.movingBehaviour) {
     segments.push(`moving-behavior:${props.movingBehaviour}`);

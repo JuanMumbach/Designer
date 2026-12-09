@@ -17,7 +17,7 @@ import { buildCutout2DShape, createCutoutOutlinePoints } from '../../../services
 import { normalizeTypeName, resolveMaterialValue } from '../../../services/designMaterialDefaults';
 import { extractGlbParts, GlbPart, readGlbBytes, sanitizeNodeName } from '../../../services/glbParts';
 import { createEdgeOutlines, disposeEdgeOutlines, updateEdgeOutlines } from '../../../services/edgeOutlines';
-import { fitScaleFromSize, measureModelSizeInParent } from '../../../services/modelFit';
+import { resolveModelUnitScale } from '../../../services/modelUnits';
 import {
     buildParametricSlotIndexMaps,
     buildSlotIndexMaps,
@@ -548,6 +548,15 @@ function AdditiveVariantMesh({
         setGltfFailed(false);
     }, [localUri]);
 
+    const variantScale = React.useMemo(
+        () => resolveModelUnitScale(variant.variantProperties, undefined),
+        [variant.variantProperties]
+    );
+    const effectiveVariantScale =
+        variant.variantProperties && /(?:^|;)\s*(?:unit|model-unit|modelunit)\s*:/i.test(variant.variantProperties)
+            ? variantScale
+            : (modelScale ?? 0.01);
+
     if (isLoading || error || !localUri || gltfFailed) return null;
 
     if (isParametric) {
@@ -567,7 +576,7 @@ function AdditiveVariantMesh({
                     ref={handleGltfReady}
                     src={localUri}
                     rotation={[0, -Math.PI / 2, 0]}
-                    scale={modelScale || 1}
+                    scale={effectiveVariantScale}
                     {...gltfHandlers}
                 />
             </Suspense>
@@ -575,9 +584,8 @@ function AdditiveVariantMesh({
     );
 }
 
-function measureGlbCountertopBoundsInParent(
+export function measureGlbCountertopBoundsInParent(
     model: THREE.Object3D,
-    fitScale: [number, number, number],
     maps: SlotIndexMaps | null,
     parts: GlbPart[] | null,
     options: {
@@ -644,16 +652,12 @@ function measureGlbCountertopBoundsInParent(
         const boxInParent = bounds.clone().applyMatrix4(childMatrix).applyMatrix4(toParent);
         if (boxInParent.isEmpty()) return;
 
-        const sx = fitScale[0] > 0 ? fitScale[0] : 1;
-        const sy = fitScale[1] > 0 ? fitScale[1] : 1;
-        const sz = fitScale[2] > 0 ? fitScale[2] : 1;
-
-        const minX = boxInParent.min.x * sx;
-        const maxX = boxInParent.max.x * sx;
-        const minY = boxInParent.min.y * sy;
-        const maxY = boxInParent.max.y * sy;
-        const minZ = boxInParent.min.z * sz;
-        const maxZ = boxInParent.max.z * sz;
+        const minX = boxInParent.min.x;
+        const maxX = boxInParent.max.x;
+        const minY = boxInParent.min.y;
+        const maxY = boxInParent.max.y;
+        const minZ = boxInParent.min.z;
+        const maxZ = boxInParent.max.z;
 
         const w = maxX - minX;
         const h = maxY - minY;
@@ -880,7 +884,6 @@ export function DesignObject3D({
         [evaluatedParametric]
     );
     const [gltfVersion, setGltfVersion] = useState(0);
-    const [modelFitSize, setModelFitSize] = useState<THREE.Vector3 | null>(null);
     const onSlotsDiscoveredRef = useRef(onSlotsDiscovered);
     onSlotsDiscoveredRef.current = onSlotsDiscovered;
     const onCountertopSurfacesDiscoveredRef = useRef(onCountertopSurfacesDiscovered);
@@ -891,7 +894,6 @@ export function DesignObject3D({
       if (!group) {
         setGroupReady(false);
         setTexturesResolved(false);
-        setModelFitSize(null);
         return;
       }
 
@@ -951,15 +953,6 @@ export function DesignObject3D({
         parametricBuilt.disposeGeometries();
       };
     }, [isParametric, parametricBuilt, evaluatedParametric, obj.id]);
-
-    useEffect(() => {
-      const group = gltfRef.current;
-      if (isParametric || !group || !groupReady) {
-        setModelFitSize(null);
-        return;
-      }
-      setModelFitSize(measureModelSizeInParent(group));
-    }, [isParametric, gltfVersion, groupReady]);
 
     useEffect(() => {
       const group = gltfRef.current;
@@ -1096,11 +1089,8 @@ export function DesignObject3D({
       if (!group || !groupReady || !slotMapsReady) return;
       if (obj.modelId && slotTypesByModel && objectSlotTypes === undefined) return;
 
-      const computedFitScale: [number, number, number] =
-        fitScaleFromSize(modelFitSize, dimensions) ?? [1, 1, 1];
       const discovered = measureGlbCountertopBoundsInParent(
         group,
-        computedFitScale,
         slotMapsRef.current,
         glbPartsRef.current,
         {
@@ -1124,10 +1114,7 @@ export function DesignObject3D({
       groupReady,
       slotMapsReady,
       gltfVersion,
-      modelFitSize,
-      dimensions[0],
-      dimensions[1],
-      dimensions[2],
+      modelScale,
       obj.id,
       obj.modelId,
       obj.objectProperties,
@@ -1604,9 +1591,15 @@ export function DesignObject3D({
  
 
 
-     const fitScale: [number, number, number] = isParametric
-       ? [1, 1, 1]
-       : (fitScaleFromSize(modelFitSize, dimensions) ?? [1, 1, 1]);
+     const uniformGlbScale =
+       modelScale ??
+       obj.modelUnitScale ??
+       resolveModelUnitScale(
+         replaceVariant && /(?:^|;)\s*(?:unit|model-unit|modelunit)\s*:/i.test(replaceVariant.variantProperties)
+           ? replaceVariant.variantProperties
+           : obj.objectProperties,
+         obj.modelUnit
+       );
      const isTextureLoading = !groupReady || !slotMapsReady || !texturesResolved;
      const glbAdditives = additiveMeshes.filter((v) => !isVariantParametric(v));
      const parametricAdditives = additiveMeshes.filter((v) => isVariantParametric(v));
@@ -1625,7 +1618,7 @@ export function DesignObject3D({
                              <AdditiveVariantMesh
                                  key={variant.id}
                                  variant={variant}
-                                 modelScale={modelScale}
+                                 modelScale={uniformGlbScale}
                                  gltfHandlers={gltfHandlers}
                                  hideObject={hideObject}
                                  isSelected={isSelected}
@@ -1643,7 +1636,7 @@ export function DesignObject3D({
                      </>
                  ) : (
                  <>
-                     <group scale={fitScale}>
+                     <group>
                          <GltfErrorBoundary key={localUri} onError={() => setGltfFailed(true)}>
                              <Suspense fallback={null}>
                                  <Gltf
@@ -1651,7 +1644,7 @@ export function DesignObject3D({
                                      ref={handleGltfReady}
                                      src={localUri}
                                      rotation={[0, -Math.PI / 2, 0]}
-                                     scale={modelScale || 1}
+                                     scale={uniformGlbScale}
                                      {...gltfHandlers}
                                  />
                              </Suspense>
@@ -1660,7 +1653,7 @@ export function DesignObject3D({
                              <AdditiveVariantMesh
                                  key={variant.id}
                                  variant={variant}
-                                 modelScale={modelScale}
+                                 modelScale={uniformGlbScale}
                                  gltfHandlers={gltfHandlers}
                                  hideObject={hideObject}
                                  isSelected={isSelected}
@@ -1680,7 +1673,7 @@ export function DesignObject3D({
                          <AdditiveVariantMesh
                              key={variant.id}
                              variant={variant}
-                             modelScale={modelScale}
+                             modelScale={uniformGlbScale}
                              gltfHandlers={gltfHandlers}
                              hideObject={hideObject}
                              isSelected={isSelected}
