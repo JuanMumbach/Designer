@@ -1878,6 +1878,7 @@ export function DesignObject3D({
                              origin={origin}
                              activeSide={activeMeasurementSide}
                              onSelectMeasurement={onSelectMeasurement}
+                             isDragging={isDragging}
                          />
                      </group>
                  )}
@@ -1899,6 +1900,7 @@ export function DesignObject3D({
                     rotation={meshRotation}
                     position={meshPosition}
                     visible={false}
+                    renderOrder={2000}
                     onPointerMove={handleDragMove}
                     onPointerUp={(e) => {
                         e.stopPropagation();

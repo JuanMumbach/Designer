@@ -1,5 +1,5 @@
 import { Billboard, Line, Text } from '@react-three/drei/native';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Platform } from 'react-native';
 import * as THREE from 'three';
 import { COLORS } from '@/constants/theme';
@@ -259,11 +259,13 @@ function InteractiveMeasurementBadge({
   position,
   value,
   isActive,
+  isDragging,
   onSelect,
 }: {
   position: [number, number, number];
   value: number;
   isActive?: boolean;
+  isDragging?: boolean;
   onSelect?: () => void;
 }) {
   const [hovered, setHovered] = useState(false);
@@ -275,7 +277,15 @@ function InteractiveMeasurementBadge({
     }
   };
 
+  useEffect(() => {
+    if (isDragging && hovered) {
+      setHovered(false);
+      setCursor('auto');
+    }
+  }, [isDragging, hovered]);
+
   const handleTrigger = (e: any) => {
+    if (isDragging) return;
     e.stopPropagation();
     onSelect?.();
   };
@@ -285,7 +295,7 @@ function InteractiveMeasurementBadge({
   const boxWidth = Math.max(0.42, label.length * 0.115 + 0.04);
   const boxHeight = fontSize + 0.04;
 
-  const textColor = isActive || hovered ? COLORS.primary : '#111827';
+  const textColor = isActive || (!isDragging && hovered) ? COLORS.primary : '#111827';
 
   return (
     <Billboard position={position}>
@@ -293,23 +303,39 @@ function InteractiveMeasurementBadge({
         <mesh
           position={[0, 0, 0.005]}
           renderOrder={998}
-          onClick={handleTrigger}
-          onPointerDown={(e) => {
-            e.stopPropagation();
-          }}
-          onPointerUp={(e) => {
-            e.stopPropagation();
-          }}
-          onPointerOver={(e) => {
-            e.stopPropagation();
-            setHovered(true);
-            setCursor('pointer');
-          }}
-          onPointerOut={(e) => {
-            e.stopPropagation();
-            setHovered(false);
-            setCursor('auto');
-          }}
+          onClick={isDragging ? undefined : handleTrigger}
+          onPointerDown={
+            isDragging
+              ? undefined
+              : (e) => {
+                  e.stopPropagation();
+                }
+          }
+          onPointerUp={
+            isDragging
+              ? undefined
+              : (e) => {
+                  e.stopPropagation();
+                }
+          }
+          onPointerOver={
+            isDragging
+              ? undefined
+              : (e) => {
+                  e.stopPropagation();
+                  setHovered(true);
+                  setCursor('pointer');
+                }
+          }
+          onPointerOut={
+            isDragging
+              ? undefined
+              : (e) => {
+                  e.stopPropagation();
+                  setHovered(false);
+                  setCursor('auto');
+                }
+          }
         >
           <planeGeometry args={[boxWidth, boxHeight]} />
           <meshBasicMaterial
@@ -332,13 +358,21 @@ function InteractiveMeasurementBadge({
             material-depthWrite={false}
             material-transparent={true}
             renderOrder={999}
-            onClick={handleTrigger}
-            onPointerDown={(e) => {
-              e.stopPropagation();
-            }}
-            onPointerUp={(e) => {
-              e.stopPropagation();
-            }}
+            onClick={isDragging ? undefined : handleTrigger}
+            onPointerDown={
+              isDragging
+                ? undefined
+                : (e) => {
+                    e.stopPropagation();
+                  }
+            }
+            onPointerUp={
+              isDragging
+                ? undefined
+                : (e) => {
+                    e.stopPropagation();
+                  }
+            }
           >
             {label}
           </Text>
@@ -355,6 +389,7 @@ interface ObjectMeasurements3DProps {
   origin: [number, number, number];
   activeSide?: MeasurementSide;
   onSelectMeasurement?: (side: MeasurementSide, currentValue: number) => void;
+  isDragging?: boolean;
 }
 
 export default function ObjectMeasurements3D({
@@ -363,6 +398,7 @@ export default function ObjectMeasurements3D({
   room3d,
   activeSide,
   onSelectMeasurement,
+  isDragging,
 }: ObjectMeasurements3DProps) {
   const { position, dimensions } = object;
   const [, objY] = position;
@@ -430,6 +466,7 @@ export default function ObjectMeasurements3D({
         position={[(startX + endX) / 2, localLineY + textOffsetY, localZ]}
         value={leftDistance}
         isActive={activeSide === 'left'}
+        isDragging={isDragging}
         onSelect={() => onSelectMeasurement?.('left', leftDistance)}
       />
     );
@@ -476,6 +513,7 @@ export default function ObjectMeasurements3D({
         position={[(startX + endX) / 2, localLineY + textOffsetY, localZ]}
         value={rightDistance}
         isActive={activeSide === 'right'}
+        isDragging={isDragging}
         onSelect={() => onSelectMeasurement?.('right', rightDistance)}
       />
     );
@@ -520,6 +558,7 @@ export default function ObjectMeasurements3D({
         position={[localObjCenterX + textOffsetX, (localObjBottomY + localFloorY) / 2, localZ]}
         value={floorDistance}
         isActive={activeSide === 'floor'}
+        isDragging={isDragging}
         onSelect={() => onSelectMeasurement?.('floor', floorDistance)}
       />
     );
