@@ -375,8 +375,15 @@ export function sanitizeCutoutSpec(
       ? Math.min(raw.cornerRadius, maxRadius)
       : undefined;
 
+  const height =
+    typeof raw.height === 'number' && Number.isFinite(raw.height) && raw.height > 0
+      ? Math.max(0.005, raw.height)
+      : undefined;
+
   const offsetX =
     typeof raw.offsetX === 'number' && Number.isFinite(raw.offsetX) ? raw.offsetX : 0;
+  const offsetY =
+    typeof raw.offsetY === 'number' && Number.isFinite(raw.offsetY) ? raw.offsetY : 0;
   const offsetZ =
     typeof raw.offsetZ === 'number' && Number.isFinite(raw.offsetZ) ? raw.offsetZ : 0;
 
@@ -384,8 +391,10 @@ export function sanitizeCutoutSpec(
     shape,
     width: rawW,
     depth: shape === 'circle' ? rawW : rawD,
+    ...(height !== undefined ? { height } : {}),
     ...(cornerRadius !== undefined ? { cornerRadius } : {}),
     ...(offsetX !== 0 ? { offsetX } : {}),
+    ...(offsetY !== 0 ? { offsetY } : {}),
     ...(offsetZ !== 0 ? { offsetZ } : {}),
   };
 }
@@ -446,6 +455,12 @@ export function parseCutoutSegment(raw: string): CountertopCutoutSpec | undefine
     return undefined;
   }
 
+  const height =
+    map.height !== undefined
+      ? Number(map.height)
+      : map.thickness !== undefined
+        ? Number(map.thickness)
+        : undefined;
   const cornerRadius =
     map.cornerradius !== undefined
       ? Number(map.cornerradius)
@@ -458,6 +473,12 @@ export function parseCutoutSegment(raw: string): CountertopCutoutSpec | undefine
       : map['offset-x'] !== undefined
         ? Number(map['offset-x'])
         : undefined;
+  const offsetY =
+    map.offsety !== undefined
+      ? Number(map.offsety)
+      : map['offset-y'] !== undefined
+        ? Number(map['offset-y'])
+        : undefined;
   const offsetZ =
     map.offsetz !== undefined
       ? Number(map.offsetz)
@@ -469,8 +490,10 @@ export function parseCutoutSegment(raw: string): CountertopCutoutSpec | undefine
     shape: shape ?? 'rect',
     width: Number.isFinite(width) && width > 0 ? width : 0.56,
     depth: Number.isFinite(depth) && depth > 0 ? depth : (Number.isFinite(width) && width > 0 ? width : 0.48),
+    ...(height !== undefined && Number.isFinite(height) && height > 0 ? { height } : {}),
     ...(cornerRadius !== undefined && Number.isFinite(cornerRadius) ? { cornerRadius } : {}),
     ...(offsetX !== undefined && Number.isFinite(offsetX) ? { offsetX } : {}),
+    ...(offsetY !== undefined && Number.isFinite(offsetY) ? { offsetY } : {}),
     ...(offsetZ !== undefined && Number.isFinite(offsetZ) ? { offsetZ } : {}),
   });
 }
@@ -483,11 +506,17 @@ export function serializeCutoutSegment(spec: CountertopCutoutSpec | undefined): 
     `width=${roundCoord(clean.width)}`,
     `depth=${roundCoord(clean.depth)}`,
   ];
+  if (clean.height !== undefined && clean.height > 0) {
+    pairs.push(`height=${roundCoord(clean.height)}`);
+  }
   if (clean.shape === 'roundedRect' && clean.cornerRadius !== undefined && clean.cornerRadius > 0) {
     pairs.push(`cornerRadius=${roundCoord(clean.cornerRadius)}`);
   }
   if (clean.offsetX !== undefined && Math.abs(clean.offsetX) > 1e-6) {
     pairs.push(`offsetX=${roundCoord(clean.offsetX)}`);
+  }
+  if (clean.offsetY !== undefined && Math.abs(clean.offsetY) > 1e-6) {
+    pairs.push(`offsetY=${roundCoord(clean.offsetY)}`);
   }
   if (clean.offsetZ !== undefined && Math.abs(clean.offsetZ) > 1e-6) {
     pairs.push(`offsetZ=${roundCoord(clean.offsetZ)}`);
@@ -958,10 +987,11 @@ export function resolveCountertopSnap({
   });
 
   const best = clusters[0];
+  const offsetY = objectProperties?.cutout?.offsetY ?? 0;
   const snappedY =
     mountType === 'under-mount'
-      ? roundCoord(best.bottomY - dimensions[1])
-      : roundCoord(best.topY);
+      ? roundCoord(best.bottomY - dimensions[1] + offsetY)
+      : roundCoord(best.topY + offsetY);
 
   return {
     snappedY,

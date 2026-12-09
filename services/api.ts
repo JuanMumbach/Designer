@@ -290,8 +290,10 @@ export interface CountertopCutoutSpec {
   shape: CountertopCutoutShape;
   width: number;
   depth: number;
+  height?: number;
   cornerRadius?: number;
   offsetX?: number;
+  offsetY?: number;
   offsetZ?: number;
 }
 

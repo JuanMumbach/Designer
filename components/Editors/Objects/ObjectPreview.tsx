@@ -470,8 +470,15 @@ function CutoutGuideVolume3D({
 
     const minY = modelBounds ? modelBounds.min[1] : 0;
     const maxY = modelBounds ? modelBounds.max[1] : 0.2;
-    const guideThickness = PREVIEW_CUTOUT_GUIDE_THICKNESS;
-    const baseY = resolvePreviewCutoutElevation(config.mountType, minY, maxY, guideThickness);
+    const guideThickness = spec.height ?? PREVIEW_CUTOUT_GUIDE_THICKNESS;
+    const offsetY = spec.offsetY ?? 0;
+    const baseY = resolvePreviewCutoutElevation(
+      config.mountType,
+      minY,
+      maxY,
+      guideThickness,
+      offsetY
+    );
 
     const volumeGeo = createCutoutGuideVolumeGeometry(previewSpec, guideThickness);
     const outlinePoints = createCutoutOutlinePoints(
@@ -484,6 +491,13 @@ function CutoutGuideVolume3D({
     const slabMargin = Math.max(previewSpec.width, previewSpec.depth) * 0.28 + 0.06;
     const slabW = previewSpec.width + slabMargin * 2;
     const slabD = previewSpec.depth + slabMargin * 2;
+    const slabTopOutline: [number, number, number][] = [
+      [-slabW / 2, 0, -slabD / 2],
+      [slabW / 2, 0, -slabD / 2],
+      [slabW / 2, 0, slabD / 2],
+      [-slabW / 2, 0, slabD / 2],
+      [-slabW / 2, 0, -slabD / 2],
+    ];
 
     return {
       centerX,
@@ -494,6 +508,7 @@ function CutoutGuideVolume3D({
       outlinePoints,
       slabW,
       slabD,
+      slabTopOutline,
     };
   }, [spec, modelBounds, config.mountType]);
 
@@ -512,11 +527,18 @@ function CutoutGuideVolume3D({
         <meshStandardMaterial
           color="#94a3b8"
           transparent
-          opacity={0.18}
+          opacity={0.22}
           depthWrite={false}
           side={THREE.DoubleSide}
         />
       </mesh>
+      <Line
+        points={placement.slabTopOutline}
+        position={[0, placement.guideThickness + 0.001, 0]}
+        color="#f59e0b"
+        lineWidth={2}
+        depthTest={false}
+      />
       <mesh geometry={placement.volumeGeo} renderOrder={950}>
         <meshStandardMaterial
           color="#2563eb"
@@ -1263,6 +1285,32 @@ export default function ObjectPreview({
           </Pressable>
         )}
       </View>
+      {cutoutPreview && !isParametric && modelBounds && (() => {
+        const minY = modelBounds.min[1];
+        const maxY = modelBounds.max[1];
+        const guideThickness = cutoutPreview.cutout.height ?? PREVIEW_CUTOUT_GUIDE_THICKNESS;
+        const offsetY = cutoutPreview.cutout.offsetY ?? 0;
+        const baseY = resolvePreviewCutoutElevation(
+          cutoutPreview.mountType,
+          minY,
+          maxY,
+          guideThickness,
+          offsetY
+        );
+        const countertopTopY = baseY + guideThickness;
+        const aboveCm = Math.max(0, maxY - countertopTopY) * 100;
+        const belowCm = Math.max(0, countertopTopY - minY) * 100;
+        return (
+          <View style={styles.cutoutBadge} pointerEvents="none">
+            <Text style={styles.cutoutBadgeText}>
+              Sobre mesada: {aboveCm.toFixed(1)} cm
+            </Text>
+            <Text style={styles.cutoutBadgeText}>
+              Bajo mesada: {belowCm.toFixed(1)} cm
+            </Text>
+          </View>
+        );
+      })()}
     </View>
   );
 }
@@ -1301,5 +1349,20 @@ const styles = StyleSheet.create({
   },
   toolbarBtnTextActive: {
     color: '#ffffff',
+  },
+  cutoutBadge: {
+    position: 'absolute',
+    bottom: 10,
+    left: 10,
+    backgroundColor: 'rgba(15, 23, 42, 0.82)',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    gap: 2,
+  },
+  cutoutBadgeText: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: '#f8fafc',
   },
 });

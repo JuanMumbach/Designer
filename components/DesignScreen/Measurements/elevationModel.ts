@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import type { DesignObject } from '../3dView/DesignObjects';
 import { WallView } from '../../../services/measurements';
+import {
+  applyWorldCutoutsToObject,
+  disposeMeshCsgCache,
+  MeshCsgCacheEntry,
+  WorldFixtureCutter,
+} from '../../../services/csgCutout';
 
 export function getElevationRotation(rotation: number, wall: WallView): number {
   return rotation + (wall === WallView.Left ? -Math.PI / 2 : wall === WallView.Right ? Math.PI / 2 : 0);
@@ -11,7 +17,8 @@ export function createElevationModel(
   object: DesignObject,
   wall: WallView,
   extras: THREE.Group[] = [],
-  parametricExtras: THREE.Group[] = []
+  parametricExtras: THREE.Group[] = [],
+  worldCutters: WorldFixtureCutter[] = []
 ) {
   const primary = source.clone(true);
   const model = new THREE.Group();
@@ -23,6 +30,7 @@ export function createElevationModel(
   const center = bounds.getCenter(new THREE.Vector3());
   extras.forEach(extra => model.add(extra.clone(true)));
   const geometries: THREE.EdgesGeometry[] = [];
+  const csgCache = new Map<THREE.Mesh, MeshCsgCacheEntry>();
   const faceMaterial = new THREE.MeshBasicMaterial({
     color: '#ffffff', side: THREE.DoubleSide, toneMapped: false, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
   });
@@ -42,13 +50,23 @@ export function createElevationModel(
       mesh.add(lines);
     });
   };
-  styleGroupMeshes(model);
   const centered = new THREE.Group();
   centered.add(model);
   model.position.sub(center);
   const fitted = new THREE.Group();
   fitted.scale.set(object.dimensions[0] / (size.x || 1), object.dimensions[1] / (size.y || 1), object.dimensions[2] / (size.z || 1));
   fitted.add(centered);
+  if (worldCutters.length > 0 && object.objectProperties?.movingBehaviour !== 'countertop') {
+    const worldWrapper = new THREE.Group();
+    worldWrapper.position.set(object.position[0], object.position[1], object.position[2]);
+    worldWrapper.rotation.set(0, object.rotation || 0, 0);
+    fitted.position.set(object.dimensions[0] / 2, object.dimensions[1] / 2, object.dimensions[2] / 2);
+    worldWrapper.add(fitted);
+    applyWorldCutoutsToObject(worldWrapper, worldCutters, csgCache);
+    worldWrapper.remove(fitted);
+    fitted.position.set(0, 0, 0);
+  }
+  styleGroupMeshes(fitted);
   const elevation = new THREE.Group();
   elevation.rotation.y = getElevationRotation(object.rotation, wall);
   elevation.add(fitted);
@@ -66,6 +84,7 @@ export function createElevationModel(
     scene: elevation,
     dispose: () => {
       geometries.forEach(geometry => geometry.dispose());
+      disposeMeshCsgCache(csgCache);
       faceMaterial.dispose();
       edgeMaterial.dispose();
     },
@@ -77,7 +96,8 @@ export function createParametricElevationModel(
   object: DesignObject,
   wall: WallView,
   extras: THREE.Group[] = [],
-  parametricExtras: THREE.Group[] = []
+  parametricExtras: THREE.Group[] = [],
+  worldCutters: WorldFixtureCutter[] = []
 ) {
   const model = new THREE.Group();
   const primary = source.clone(true);
@@ -107,6 +127,18 @@ export function createParametricElevationModel(
       -object.dimensions[2] / 2
     );
     model.add(extraClone);
+  }
+
+  const csgCache = new Map<THREE.Mesh, MeshCsgCacheEntry>();
+  if (worldCutters.length > 0 && object.objectProperties?.movingBehaviour !== 'countertop') {
+    const worldWrapper = new THREE.Group();
+    worldWrapper.position.set(object.position[0], object.position[1], object.position[2]);
+    worldWrapper.rotation.set(0, object.rotation || 0, 0);
+    model.position.set(object.dimensions[0] / 2, object.dimensions[1] / 2, object.dimensions[2] / 2);
+    worldWrapper.add(model);
+    applyWorldCutoutsToObject(worldWrapper, worldCutters, csgCache);
+    worldWrapper.remove(model);
+    model.position.set(0, 0, 0);
   }
 
   const geometries: THREE.EdgesGeometry[] = [];
@@ -141,6 +173,7 @@ export function createParametricElevationModel(
     scene: elevation,
     dispose: () => {
       geometries.forEach((geometry) => geometry.dispose());
+      disposeMeshCsgCache(csgCache);
       faceMaterial.dispose();
       edgeMaterial.dispose();
     },

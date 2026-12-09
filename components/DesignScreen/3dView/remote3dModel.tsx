@@ -14,6 +14,12 @@ import {
     sanitizeCutoutSpec,
 } from '../../../services/countertopSurfaces';
 import { buildCutout2DShape, createCutoutOutlinePoints } from '../../../services/cutoutGuideGeometry';
+import {
+    applyWorldCutoutsToObject,
+    disposeMeshCsgCache,
+    extractWorldFixtureCutters,
+    MeshCsgCacheEntry,
+} from '../../../services/csgCutout';
 import { normalizeTypeName, resolveMaterialValue } from '../../../services/designMaterialDefaults';
 import { extractGlbParts, GlbPart, readGlbBytes, sanitizeNodeName } from '../../../services/glbParts';
 import { createEdgeOutlines, disposeEdgeOutlines, updateEdgeOutlines } from '../../../services/edgeOutlines';
@@ -821,6 +827,7 @@ export function DesignObject3D({
 
     const [isDragging, setIsDragging] = useState(false);
     const [optionsOpen, setOptionsOpen] = useState(false);
+    const [countertopGroundingOffsetY, setCountertopGroundingOffsetY] = useState(0);
     const dragStartPoint = useRef<THREE.Vector3>(new THREE.Vector3());
     const initialPosition = useRef<[number, number, number]>([0, 0, 0]);
     const prevIsSelectedRef = useRef(isSelected);
@@ -841,6 +848,7 @@ export function DesignObject3D({
 
     const gltfRef = useRef<THREE.Group | null>(null);
     const edgeLinesRef = useRef<THREE.LineSegments[]>([]);
+    const csgCacheRef = useRef<Map<THREE.Mesh, MeshCsgCacheEntry>>(new Map());
     const meshOriginalMaterialsRef = useRef<WeakMap<THREE.Mesh, THREE.Material>>(new WeakMap());
     const originalMaterialsRef = useRef<Map<number, THREE.Material>>(new Map());
     const slotMapsRef = useRef<SlotIndexMaps | null>(null);
@@ -911,6 +919,44 @@ export function DesignObject3D({
     }, []);
 
     useEffect(() => {
+      const isCountertopBehaviour = obj.objectProperties?.movingBehaviour === 'countertop';
+      if (!isCountertopBehaviour || isParametric || !groupReady || !gltfRef.current) {
+        setCountertopGroundingOffsetY(0);
+        return;
+      }
+      const root = gltfRef.current;
+      root.updateMatrix();
+      root.updateWorldMatrix(true, true);
+      const invRootWorld = root.matrixWorld.clone().invert();
+      const childToParent = new THREE.Matrix4();
+      const totalBox = new THREE.Box3();
+      const meshBox = new THREE.Box3();
+      root.traverse((child) => {
+        if (!(child instanceof THREE.Mesh) || !child.geometry) return;
+        if (!child.geometry.boundingBox) child.geometry.computeBoundingBox();
+        if (!child.geometry.boundingBox || child.geometry.boundingBox.isEmpty()) return;
+        childToParent.multiplyMatrices(invRootWorld, child.matrixWorld);
+        childToParent.premultiply(root.matrix);
+        meshBox.copy(child.geometry.boundingBox).applyMatrix4(childToParent);
+        totalBox.union(meshBox);
+      });
+      if (!totalBox.isEmpty() && Number.isFinite(totalBox.min.y)) {
+        setCountertopGroundingOffsetY(-totalBox.min.y);
+      } else {
+        setCountertopGroundingOffsetY(0);
+      }
+    }, [
+      obj.objectProperties?.movingBehaviour,
+      isParametric,
+      groupReady,
+      gltfVersion,
+      modelScale,
+      obj.modelUnitScale,
+      obj.modelUnit,
+      replaceVariant,
+    ]);
+
+    useEffect(() => {
       if (!isParametric) return;
       if (!parametricBuilt || !evaluatedParametric) {
         gltfRef.current = null;
@@ -966,6 +1012,54 @@ export function DesignObject3D({
         edgeLinesRef.current = [];
       };
     }, [groupReady, gltfVersion]);
+
+    const isCountertopFixture = obj.objectProperties?.movingBehaviour === 'countertop';
+    const worldCutters = useMemo(
+      () => (isCountertopFixture ? [] : extractWorldFixtureCutters(allObjects, origin)),
+      [isCountertopFixture, allObjects, origin]
+    );
+
+    useEffect(() => {
+      const cache = csgCacheRef.current;
+      return () => {
+        disposeMeshCsgCache(cache, true);
+      };
+    }, [gltfVersion]);
+
+    useEffect(() => {
+      if (isCountertopFixture || isDragging || !groupReady) return;
+      const group = gltfRef.current;
+      if (!group) return;
+
+      const stats = applyWorldCutoutsToObject(
+        group,
+        worldCutters,
+        csgCacheRef.current,
+        `${gltfVersion}`
+      );
+
+      if (stats.cutMeshes > 0 || stats.restoredMeshes > 0 || stats.fallbackMeshes > 0) {
+        if (edgeLinesRef.current.length > 0) {
+          disposeEdgeOutlines(edgeLinesRef.current);
+        }
+        const nextLines = createEdgeOutlines(group);
+        edgeLinesRef.current = nextLines;
+        updateEdgeOutlines(nextLines, Boolean(obj.hidden || forcedHidden), Boolean(isSelected));
+      }
+    }, [
+      isCountertopFixture,
+      isDragging,
+      groupReady,
+      gltfVersion,
+      texturesResolved,
+      worldCutters,
+      position,
+      rotation,
+      origin,
+      isSelected,
+      obj.hidden,
+      forcedHidden,
+    ]);
 
     useEffect(() => {
       if (prevIsSelectedRef.current && !isSelected) {
@@ -1636,7 +1730,7 @@ export function DesignObject3D({
                      </>
                  ) : (
                  <>
-                     <group>
+                     <group position={[0, countertopGroundingOffsetY, 0]}>
                          <GltfErrorBoundary key={localUri} onError={() => setGltfFailed(true)}>
                              <Suspense fallback={null}>
                                  <Gltf

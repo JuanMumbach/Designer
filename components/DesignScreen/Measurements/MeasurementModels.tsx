@@ -19,6 +19,7 @@ import { loadParametricModelFromUri } from '../../../services/parametricLoader';
 import { buildParametricSceneGroup } from '../../../services/parametricGeometry';
 import { createElevationModel, createParametricElevationModel } from './elevationModel';
 import { createElevationCamera } from './elevationCamera';
+import { extractWorldFixtureCutters, WorldFixtureCutter } from '../../../services/csgCutout';
 
 export interface ElevationCaptureResult {
   width: number;
@@ -43,8 +44,8 @@ class ModelBoundary extends React.Component<ModelBoundaryProps, { failed: boolea
   render() { return this.state.failed ? null : this.props.children; }
 }
 
-function LoadedModel({ uri, additiveUris, parametricAdditiveUris, module, wall, onReady }: {
-  uri: string; additiveUris: string[]; parametricAdditiveUris: string[]; module: ModuleElevation; wall: WallView; onReady: () => void;
+function LoadedModel({ uri, additiveUris, parametricAdditiveUris, module, wall, onReady, worldCutters }: {
+  uri: string; additiveUris: string[]; parametricAdditiveUris: string[]; module: ModuleElevation; wall: WallView; onReady: () => void; worldCutters: WorldFixtureCutter[];
 }) {
   const gltfs = useGLTF([uri, ...additiveUris]);
   const [parametricDefs, setParametricDefs] = React.useState<ParametricModelDefinition[]>([]);
@@ -72,7 +73,8 @@ function LoadedModel({ uri, additiveUris, parametricAdditiveUris, module, wall, 
       module.object,
       wall,
       gltfs.slice(1).map((g) => g.scene),
-      builtExtras.map((b) => b.group)
+      builtExtras.map((b) => b.group),
+      worldCutters
     );
     return {
       scene: elevation.scene,
@@ -81,7 +83,7 @@ function LoadedModel({ uri, additiveUris, parametricAdditiveUris, module, wall, 
         builtExtras.forEach((b) => b.disposeGeometries());
       },
     };
-  }, [gltfs, module.object, wall, parametricDefs]);
+  }, [gltfs, module.object, wall, parametricDefs, worldCutters]);
 
   useEffect(() => {
     onReady();
@@ -101,7 +103,7 @@ function LoadedParametricExtras({ additiveUris, onExtrasReady }: {
   return null;
 }
 
-function LoadedParametricModel({ uri, additiveUris, parametricAdditiveUris, module, wall, onReady, onError }: {
+function LoadedParametricModel({ uri, additiveUris, parametricAdditiveUris, module, wall, onReady, onError, worldCutters }: {
   uri: string;
   additiveUris: string[];
   parametricAdditiveUris: string[];
@@ -109,6 +111,7 @@ function LoadedParametricModel({ uri, additiveUris, parametricAdditiveUris, modu
   wall: WallView;
   onReady: () => void;
   onError: () => void;
+  worldCutters: WorldFixtureCutter[];
 }) {
   const [definition, setDefinition] = React.useState<ParametricModelDefinition | null>(null);
   const [parametricDefs, setParametricDefs] = React.useState<ParametricModelDefinition[]>([]);
@@ -154,7 +157,8 @@ function LoadedParametricModel({ uri, additiveUris, parametricAdditiveUris, modu
       module.object,
       wall,
       extras,
-      builtExtras.map((b) => b.group)
+      builtExtras.map((b) => b.group),
+      worldCutters
     );
     return {
       scene: elevation.scene,
@@ -164,7 +168,7 @@ function LoadedParametricModel({ uri, additiveUris, parametricAdditiveUris, modu
         builtExtras.forEach((b) => b.disposeGeometries());
       },
     };
-  }, [definition, parametricDefs, module.object, wall, extras]);
+  }, [definition, parametricDefs, module.object, wall, extras, worldCutters]);
 
   useEffect(() => {
     if (!built) return;
@@ -195,10 +199,11 @@ function AdditiveDownload({ variant, onResolved }: {
   return null;
 }
 
-function ElevationModel({ module, wall, scale, originX, originY, drawingHeight, onStatus, defaultHandleType }: {
+function ElevationModel({ module, wall, scale, originX, originY, drawingHeight, onStatus, defaultHandleType, worldCutters }: {
   module: ModuleElevation; wall: WallView; scale: number; originX: number; originY: number; drawingHeight: number;
   onStatus: (id: string, status: 'ready' | 'unavailable') => void;
   defaultHandleType?: string | null;
+  worldCutters: WorldFixtureCutter[];
 }) {
   const { object } = module;
   const activeVariants = useMemo(
@@ -272,6 +277,7 @@ function ElevationModel({ module, wall, scale, originX, originY, drawingHeight, 
             wall={wall}
             onReady={onReady}
             onError={onError}
+            worldCutters={worldCutters}
           />
         ) : (
           <Suspense fallback={null}>
@@ -282,6 +288,7 @@ function ElevationModel({ module, wall, scale, originX, originY, drawingHeight, 
               module={module}
               wall={wall}
               onReady={onReady}
+              worldCutters={worldCutters}
             />
           </Suspense>
         )}
@@ -376,6 +383,10 @@ export default function MeasurementModels({ modules, wall, scale, originX, origi
   defaultHandleType?: string | null;
 }) {
   const camera = useMemo(() => createElevationCamera(width, height), [width, height]);
+  const worldCutters = useMemo(
+    () => extractWorldFixtureCutters(modules.map(m => m.object)),
+    [modules]
+  );
   const onError = React.useCallback(() => {
     modules.forEach(module => onStatus(`${module.object.id}:${module.object.modelUrl}`, 'unavailable'));
   }, [modules, onStatus]);
@@ -385,7 +396,7 @@ export default function MeasurementModels({ modules, wall, scale, originX, origi
       gl={{ antialias: true, alpha: true, preserveDrawingBuffer: true }} style={styles.canvas}>
       <ElevationCaptureController captureRef={captureRef} />
       {modules.map(module => <ElevationModel key={`${module.object.id}:${module.object.modelUrl}`} module={module} wall={wall}
-        scale={scale} originX={originX} originY={originY} drawingHeight={height} onStatus={onStatus} defaultHandleType={defaultHandleType} />)}
+        scale={scale} originX={originX} originY={originY} drawingHeight={height} onStatus={onStatus} defaultHandleType={defaultHandleType} worldCutters={worldCutters} />)}
     </Canvas>
     </ModelBoundary>
   </View>;

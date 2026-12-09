@@ -24,6 +24,7 @@ import { evaluateParametricModel, resolveGeometryType } from '@/services/paramet
 import { loadParametricModelFromUri } from '@/services/parametricLoader';
 import { buildParametricSceneGroup, computeMeterUvTextureRepeat } from '@/services/parametricGeometry';
 import { exportSceneToCollada } from '@/services/colladaExporter';
+import { applyWorldCutoutsToObject, extractWorldFixtureCutters } from '@/services/csgCutout';
 import { createZipArchive, sanitizeFilenamePart, uint8ArrayToBase64 } from '@/services/imageExport';
 import * as FileSystem from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
@@ -365,6 +366,7 @@ async function addFurnitureToScene(
   defaultHandleType?: string | null
 ) {
   const origin: [number, number, number] = [-(room3d.width) / 2, 0, 0];
+  const worldCutters = extractWorldFixtureCutters(designObjects, origin);
   const total = designObjects.length;
 
   for (let i = 0; i < total; i++) {
@@ -493,6 +495,10 @@ async function addFurnitureToScene(
 
       container.name = obj.name;
       scene.add(container);
+
+      if (worldCutters.length > 0 && obj.objectProperties?.movingBehaviour !== 'countertop') {
+        applyWorldCutoutsToObject(container, worldCutters, new Map());
+      }
     } catch (err) {
       console.warn(`Failed to load model ${obj.name}:`, err);
       const placeholder = new THREE.Mesh(

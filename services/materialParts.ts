@@ -1,4 +1,5 @@
 import { BudgetLine, BudgetMaterial, calculateModuleBudget, ModelBudgetEntry, ModuleBudget, roundBudgetAmount } from './budget';
+import { isMaterialTypeDefaultCountertop } from './countertopSurfaces';
 import type { CutPiece } from './cuttingPlan';
 
 export interface MaterialPart {
@@ -9,10 +10,15 @@ export interface MaterialPart {
   heightMm: number;
   quantity: number;
   allowRotation?: boolean;
+  isCountertop?: boolean;
 }
 
 export interface BoardSettings { boardWidthMm: number; boardHeightMm: number; cutSpacingMm: number }
-export interface PricedMaterial extends BudgetMaterial, Partial<BoardSettings> { pricePerSquareMeter?: number | null }
+export interface PricedMaterial extends BudgetMaterial, Partial<BoardSettings> {
+  pricePerSquareMeter?: number | null;
+  typeName?: string | null;
+  type?: { name?: string | null } | null;
+}
 export interface MaterialPartCost { part: MaterialPart; materialId?: string; materialName?: string; areaM2: number; pricePerSquareMeter?: number; amount?: number; error?: string }
 export interface MaterialDemand { material: PricedMaterial; areaM2: number; count: number; pieces: CutPiece[]; error?: string }
 
@@ -60,11 +66,19 @@ export function calculatePartsBudget(parts: MaterialPart[], entries: ModelBudget
   return { lines: extras.lines, partCosts, areaM2: materialPartsArea(parts), total, ...(total === undefined ? { error: 'Presupuesto incompleto' } : {}) };
 }
 
+export function isNonBoardCountertopPart(part: Pick<MaterialPart, 'isCountertop'>, material?: Pick<PricedMaterial, 'typeName' | 'type'> | null): boolean {
+  if (part.isCountertop) return true;
+  const typeName = material?.type?.name ?? material?.typeName;
+  if (typeName && isMaterialTypeDefaultCountertop(typeName)) return true;
+  return false;
+}
+
 export function collectMaterialDemand(rows: { object: { id: string; name: string }; result: { partCosts: MaterialPartCost[] } }[], materials: PricedMaterial[]): MaterialDemand[] {
   const demands = new Map<string, MaterialDemand>();
   for (const row of rows) for (const cost of row.result.partCosts) {
     const material = materials.find((candidate) => candidate.id === cost.materialId);
     if (!material) continue;
+    if (isNonBoardCountertopPart(cost.part, material)) continue;
     let demand = demands.get(material.id);
     if (!demand) { demand = { material, areaM2: 0, count: 0, pieces: [] }; demands.set(material.id, demand); }
     demand.areaM2 += cost.areaM2;

@@ -616,6 +616,7 @@ export function parametricBoardsToMaterialParts(boards: EvaluatedParametricBoard
       heightMm: roundMm(heightMm),
       quantity: 1,
       allowRotation,
+      ...(board.isCountertop ? { isCountertop: true } : {}),
     });
   }
   return parts;

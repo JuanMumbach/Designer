@@ -364,10 +364,11 @@ export function getInitialPosition(
             if (snap) {
                 return [startX, snap.snappedY, startZ];
             }
+            const offsetY = template.objectProperties?.cutout?.offsetY ?? 0;
             const fallbackY =
                 template.objectProperties?.mountType === 'under-mount'
-                    ? firstSurface.bottomY - dims[1]
-                    : firstSurface.topY;
+                    ? firstSurface.bottomY - dims[1] + offsetY
+                    : firstSurface.topY + offsetY;
             return [startX, Math.round(fallbackY * 10000) / 10000, startZ];
         }
         return [0, template.objectProperties?.height ?? 0.9, 0];

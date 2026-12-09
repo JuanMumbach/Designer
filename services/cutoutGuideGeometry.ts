@@ -113,10 +113,11 @@ export function resolvePreviewCutoutElevation(
   mountType: CountertopMountType | undefined,
   modelMinY: number,
   modelMaxY: number,
-  guideThickness = 0.04
+  guideThickness = 0.04,
+  offsetY = 0
 ): number {
   if (mountType === 'under-mount') {
-    return modelMaxY;
+    return modelMaxY - offsetY;
   }
-  return modelMinY - guideThickness;
+  return modelMinY - guideThickness - offsetY;
 }

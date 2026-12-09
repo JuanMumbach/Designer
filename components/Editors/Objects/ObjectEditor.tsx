@@ -293,10 +293,12 @@ export default function ObjectEditor({
   const [cutoutShape, setCutoutShape] = useState<CountertopCutoutShape>(initialCutout.shape);
   const [cutoutWidth, setCutoutWidth] = useState(String(initialCutout.width));
   const [cutoutDepth, setCutoutDepth] = useState(String(initialCutout.depth));
+  const [cutoutHeight, setCutoutHeight] = useState(String(initialCutout.height ?? 0.035));
   const [cutoutCornerRadius, setCutoutCornerRadius] = useState(
     String(initialCutout.cornerRadius ?? 0.02)
   );
   const [cutoutOffsetX, setCutoutOffsetX] = useState(String(initialCutout.offsetX ?? 0));
+  const [cutoutOffsetY, setCutoutOffsetY] = useState(String(initialCutout.offsetY ?? 0));
   const [cutoutOffsetZ, setCutoutOffsetZ] = useState(String(initialCutout.offsetZ ?? 0));
   const [countertopParts, setCountertopParts] = useState<string[]>(parsedInitial.countertopParts);
   const [excludedCountertopParts, setExcludedCountertopParts] = useState<string[]>(
@@ -378,20 +380,33 @@ export default function ObjectEditor({
   const currentCutoutSpec = React.useMemo<CountertopCutoutSpec>(() => {
     const w = Math.max(0.01, parseNumericDraft(cutoutWidth, 0.56));
     const d = cutoutShape === 'circle' ? w : Math.max(0.01, parseNumericDraft(cutoutDepth, 0.48));
+    const h = Math.max(0.005, parseNumericDraft(cutoutHeight, 0.035));
     const cr = Math.max(0, parseNumericDraft(cutoutCornerRadius, 0.02));
     const ox = parseNumericDraft(cutoutOffsetX, 0);
+    const oy = parseNumericDraft(cutoutOffsetY, 0);
     const oz = parseNumericDraft(cutoutOffsetZ, 0);
     return (
       sanitizeCutoutSpec({
         shape: cutoutShape,
         width: w,
         depth: d,
+        height: h,
         ...(cutoutShape === 'roundedRect' ? { cornerRadius: cr } : {}),
         offsetX: ox,
+        offsetY: oy,
         offsetZ: oz,
       }) ?? createDefaultCutoutSpec()
     );
-  }, [cutoutShape, cutoutWidth, cutoutDepth, cutoutCornerRadius, cutoutOffsetX, cutoutOffsetZ]);
+  }, [
+    cutoutShape,
+    cutoutWidth,
+    cutoutDepth,
+    cutoutHeight,
+    cutoutCornerRadius,
+    cutoutOffsetX,
+    cutoutOffsetY,
+    cutoutOffsetZ,
+  ]);
 
   useEffect(() => {
     if (variantEditor) {
@@ -859,9 +874,67 @@ export default function ObjectEditor({
           </View>
 
           <View style={formStyles.row}>
+            {renderSizeField('Alto caja calado (m)', cutoutHeight, setCutoutHeight)}
+            {renderSizeField('Desplazamiento Y (m)', cutoutOffsetY, setCutoutOffsetY)}
+          </View>
+
+          <View style={formStyles.row}>
             {renderSizeField('Desplazamiento X (m)', cutoutOffsetX, setCutoutOffsetX)}
             {renderSizeField('Desplazamiento Z (m)', cutoutOffsetZ, setCutoutOffsetZ)}
           </View>
+
+          {(() => {
+            const parsedSizeY = parseNumericDraft(sizeY, 0);
+            const h = currentCutoutSpec.height ?? 0.035;
+            const oy = currentCutoutSpec.offsetY ?? 0;
+            const countertopTopLocalY =
+              mountType === 'under-mount' ? parsedSizeY - oy + h : -oy;
+            const aboveCm = Math.max(0, parsedSizeY - countertopTopLocalY) * 100;
+            const belowCm = Math.max(0, countertopTopLocalY) * 100;
+            return (
+              <View style={formStyles.field}>
+                <Text style={formStyles.label}>
+                  Posición vertical respecto a la mesada
+                </Text>
+                {parsedSizeY > 0 && (
+                  <View style={formStyles.chipRow}>
+                    <Pressable
+                      style={formStyles.chip}
+                      onPress={() => setCutoutOffsetY('0')}
+                    >
+                      <Text style={formStyles.chipText}>Por defecto (0)</Text>
+                    </Pressable>
+                    <Pressable
+                      style={formStyles.chip}
+                      onPress={() =>
+                        setCutoutOffsetY(
+                          String(Math.round(-(parsedSizeY / 2) * 1000) / 1000)
+                        )
+                      }
+                    >
+                      <Text style={formStyles.chipText}>Mitad</Text>
+                    </Pressable>
+                    <Pressable
+                      style={formStyles.chip}
+                      onPress={() =>
+                        setCutoutOffsetY(
+                          String(Math.round(-parsedSizeY * 1000) / 1000)
+                        )
+                      }
+                    >
+                      <Text style={formStyles.chipText}>Al ras superior</Text>
+                    </Pressable>
+                  </View>
+                )}
+                {parsedSizeY > 0 && (
+                  <Text style={formStyles.hint}>
+                    Sobre mesada: {aboveCm.toFixed(1)} cm · Bajo mesada:{' '}
+                    {belowCm.toFixed(1)} cm (negativo hunde el objeto)
+                  </Text>
+                )}
+              </View>
+            );
+          })()}
         </View>
       )}
       <Toggle
