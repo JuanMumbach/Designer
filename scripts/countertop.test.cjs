@@ -684,3 +684,115 @@ test('preview-to-design coordinate mapping aligns width, depth, +offsetX, and +o
   assert.equal(world.width, 0.76);
   assert.equal(world.depth, 0.46);
 });
+
+test('countertop-surface parses, serializes, and round-trips through ObjectProperties cleanly', () => {
+  const spec = {
+    width: 1.2,
+    depth: 0.6,
+    height: 0.85,
+    offsetX: 0.02,
+    offsetZ: -0.05,
+  };
+
+  const segment = countertopSurfaces.serializeCountertopSurfaceSegment(spec);
+  assert.equal(segment, 'countertop-surface:width=1.2,depth=0.6,height=0.85,offsetX=0.02,offsetZ=-0.05');
+
+  const parsedSegment = countertopSurfaces.parseCountertopSurfaceSegment(segment);
+  assert.deepEqual(parsedSegment, spec);
+
+  const props = {
+    geometryType: 'glb',
+    movingBehaviour: 'counter',
+    countertopSurface: spec,
+  };
+  const serializedProps = furnitureModels.serializeObjectProperties(props);
+  assert.ok(serializedProps.includes('moving-behavior:counter'));
+  assert.ok(serializedProps.includes(segment));
+
+  const parsedProps = furnitureModels.parseObjectProperties(serializedProps);
+  assert.equal(parsedProps.movingBehaviour, 'counter');
+  assert.deepEqual(parsedProps.countertopSurface, spec);
+
+  // Zero offsets are omitted during serialization and invalid specs return undefined/empty
+  assert.equal(
+    countertopSurfaces.serializeCountertopSurfaceSegment({ width: 0.8, depth: 0.6, height: 0.9, offsetX: 0, offsetZ: 0 }),
+    'countertop-surface:width=0.8,depth=0.6,height=0.9'
+  );
+  assert.equal(countertopSurfaces.parseCountertopSurfaceSegment('width=0.8,depth=0.6'), undefined);
+  assert.equal(countertopSurfaces.parseCountertopSurfaceSegment('width=-1,depth=0.6,height=0.9'), undefined);
+});
+
+test('snapping to a .glb module with countertopSurface.height lower than sizeY uses flat surface below backsplash guard', () => {
+  // Module total sizeY is 1.05m (0.85m flat counter + 0.20m rear backsplash guard),
+  // with countertopSurface.height = 0.85m and offsetZ = 0.02m (shifted forward away from rear guard).
+  const counterWithBacksplash = {
+    id: 'glb-counter-guard',
+    position: [0.4, 0, 0],
+    rotation: 0,
+    dimensions: [1.2, 1.05, 0.64],
+    objectProperties: {
+      geometryType: 'glb',
+      movingBehaviour: 'counter',
+      countertopSurface: {
+        width: 1.2,
+        depth: 0.6,
+        height: 0.85,
+        offsetX: 0,
+        offsetZ: 0.02,
+      },
+    },
+  };
+
+  const discoveredWorld = countertopSurfaces.discoverObjectCountertopSurfaces(counterWithBacksplash);
+  assert.equal(discoveredWorld.length, 1);
+  assert.equal(discoveredWorld[0].partKey, 'countertop_surface');
+  assert.ok(Math.abs(discoveredWorld[0].topY - 0.85) < 1e-6);
+  assert.ok(Math.abs(discoveredWorld[0].bottomY - 0.82) < 1e-6);
+  assert.ok(Math.abs(discoveredWorld[0].centerX - (0.4 + 0.6)) < 1e-6);
+  assert.ok(Math.abs(discoveredWorld[0].centerZ - (0.32 + 0.02)) < 1e-6);
+
+  const sinkProps = {
+    movingBehaviour: 'countertop',
+    mountType: 'top-mount',
+    cutout: { shape: 'rect', width: 0.56, depth: 0.44 },
+  };
+  const sinkDims = [0.6, 0.18, 0.5];
+
+  const dragResult = moveBehaviours.computeDragMove(
+    {
+      objectId: 'sink-1',
+      origin: [-2.5, 0, 0],
+      initialPosition: [0.7, 0, 0.09],
+      objectRotation: 0,
+      objectDimensions: sinkDims,
+      objectProperties: sinkProps,
+      room3d: ROOM,
+      magnetEnabled: true,
+      allObjects: [counterWithBacksplash],
+    },
+    0,
+    0,
+    1.0,
+    0.34
+  );
+
+  assert.ok(dragResult.countertopSnap);
+  assert.ok(Math.abs(dragResult.newY - 0.85) < 1e-6);
+  assert.ok(Math.abs(dragResult.countertopSnap.surfaceTopY - 0.85) < 1e-6);
+
+  const undermountProps = {
+    movingBehaviour: 'countertop',
+    mountType: 'under-mount',
+    cutout: { shape: 'rect', width: 0.56, depth: 0.44 },
+  };
+  const underSnap = countertopSurfaces.resolveCountertopSnap({
+    fixtureId: 'sink-under',
+    targetPosition: [0.7, 0, 0.09],
+    rotation: 0,
+    dimensions: sinkDims,
+    objectProperties: undermountProps,
+    surfaces: discoveredWorld,
+  });
+  assert.ok(underSnap);
+  assert.ok(Math.abs(underSnap.snappedY - (0.82 - 0.18)) < 1e-6);
+});

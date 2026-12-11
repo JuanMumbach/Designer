@@ -22,6 +22,7 @@ import {
   CountertopCutoutShape,
   CountertopCutoutSpec,
   CountertopMountType,
+  CountertopSurfaceSpec,
   fetchModelMaterialTypes,
   fetchObjectVariants,
   fetchObjectVersion,
@@ -30,16 +31,16 @@ import {
   ObjectMaterialType,
 } from '../../../services/api';
 import {
+  createDefaultCountertopSurfaceSpec,
   createDefaultCutoutSpec,
   normalizeMountType,
+  parseCountertopSurfaceSegment,
   parseCutoutSegment,
-  parsePartListSegment,
-  resolveIsSlotDefaultCountertop,
+  sanitizeCountertopSurfaceSpec,
   sanitizeCutoutSpec,
+  serializeCountertopSurfaceSegment,
   serializeCutoutSegment,
-  serializePartListSegment,
 } from '../../../services/countertopSurfaces';
-import { extractGlbParts, GlbPart, readGlbBytes } from '../../../services/glbParts';
 import {
   DEFAULT_LEGACY_MODEL_UNIT,
   getModelUnitScale,
@@ -99,8 +100,7 @@ function parseInitialProperties(props: string, fileURL?: string): {
   modelUnit: ModelUnit;
   mountType: CountertopMountType;
   cutout?: CountertopCutoutSpec;
-  countertopParts: string[];
-  excludedCountertopParts: string[];
+  countertopSurface?: CountertopSurfaceSpec;
   other: string;
 } {
   let behaviour = '';
@@ -109,8 +109,7 @@ function parseInitialProperties(props: string, fileURL?: string): {
   let modelUnit: ModelUnit = DEFAULT_LEGACY_MODEL_UNIT;
   let mountType: CountertopMountType = 'top-mount';
   let cutout: CountertopCutoutSpec | undefined;
-  let countertopParts: string[] = [];
-  let excludedCountertopParts: string[] = [];
+  let countertopSurface: CountertopSurfaceSpec | undefined;
   const otherSegments: string[] = [];
 
   for (const segment of props.split(';')) {
@@ -146,10 +145,17 @@ function parseInitialProperties(props: string, fileURL?: string): {
       const parsedCutout = parseCutoutSegment(value);
       if (parsedCutout) cutout = parsedCutout;
       else otherSegments.push(trimmed);
-    } else if (key === 'countertop-parts' || key === 'countertopparts') {
-      countertopParts = parsePartListSegment(value);
-    } else if (key === 'excluded-countertop-parts' || key === 'excludedcountertopparts') {
-      excludedCountertopParts = parsePartListSegment(value);
+    } else if (key === 'countertop-surface' || key === 'countertopsurface') {
+      const parsedSurface = parseCountertopSurfaceSegment(value);
+      if (parsedSurface) countertopSurface = parsedSurface;
+      else otherSegments.push(trimmed);
+    } else if (
+      key === 'countertop-parts' ||
+      key === 'countertopparts' ||
+      key === 'excluded-countertop-parts' ||
+      key === 'excludedcountertopparts'
+    ) {
+      // Legacy part/material-based countertop selection replaced by countertop-surface.
     } else if (key === 'unit' || key === 'model-unit' || key === 'modelunit') {
       const parsedUnit = parseModelUnitSegment(trimmed);
       if (parsedUnit) modelUnit = parsedUnit;
@@ -165,8 +171,7 @@ function parseInitialProperties(props: string, fileURL?: string): {
     modelUnit,
     mountType,
     cutout,
-    countertopParts,
-    excludedCountertopParts,
+    countertopSurface,
     other: otherSegments.join(';'),
   };
 }
@@ -190,13 +195,13 @@ interface ObjectEditorProps {
     preview: { definition: ParametricModelDefinition; values?: Record<string, number> } | null
   ) => void;
   onCutoutPreviewChange?: (preview: CutoutPreviewConfig | null) => void;
+  onCountertopSurfacePreviewChange?: (surface: CountertopSurfaceSpec | null) => void;
   onModelUnitChange?: (unit: ModelUnit) => void;
   onDimensionsChange?: (dimensions: [number, number, number] | undefined) => void;
   measuredDimensions?: [number, number, number] | null;
   materialTypes?: MaterialType[];
   objectId?: string;
   onHighlightSlot?: (slot: number | null) => void;
-  onHighlightPart?: (partIdentifier: string | null) => void;
   onRegenerateThumbnail?: () => Promise<void>;
 }
 
@@ -217,13 +222,13 @@ export default function ObjectEditor({
   onPreviewVariantsChange,
   onParametricPreviewChange,
   onCutoutPreviewChange,
+  onCountertopSurfacePreviewChange,
   onModelUnitChange,
   onDimensionsChange,
   measuredDimensions,
   materialTypes,
   objectId,
   onHighlightSlot,
-  onHighlightPart,
   onRegenerateThumbnail,
 }: ObjectEditorProps) {
   const { backendUserId } = useAuth();
@@ -300,12 +305,30 @@ export default function ObjectEditor({
   const [cutoutOffsetX, setCutoutOffsetX] = useState(String(initialCutout.offsetX ?? 0));
   const [cutoutOffsetY, setCutoutOffsetY] = useState(String(initialCutout.offsetY ?? 0));
   const [cutoutOffsetZ, setCutoutOffsetZ] = useState(String(initialCutout.offsetZ ?? 0));
-  const [countertopParts, setCountertopParts] = useState<string[]>(parsedInitial.countertopParts);
-  const [excludedCountertopParts, setExcludedCountertopParts] = useState<string[]>(
-    parsedInitial.excludedCountertopParts
+  const [countertopSurfaceEnabled, setCountertopSurfaceEnabled] = useState<boolean>(
+    Boolean(parsedInitial.countertopSurface)
   );
-  const [inspectedGlbParts, setInspectedGlbParts] = useState<GlbPart[]>([]);
-  const [glbPartsLoading, setGlbPartsLoading] = useState(false);
+  const [ctSurfaceWidth, setCtSurfaceWidth] = useState<string>(
+    parsedInitial.countertopSurface
+      ? String(parsedInitial.countertopSurface.width)
+      : (initial?.sizeX ?? '')
+  );
+  const [ctSurfaceDepth, setCtSurfaceDepth] = useState<string>(
+    parsedInitial.countertopSurface
+      ? String(parsedInitial.countertopSurface.depth)
+      : (initial?.sizeZ ?? '')
+  );
+  const [ctSurfaceHeight, setCtSurfaceHeight] = useState<string>(
+    parsedInitial.countertopSurface
+      ? String(parsedInitial.countertopSurface.height)
+      : (initial?.sizeY ?? '')
+  );
+  const [ctSurfaceOffsetX, setCtSurfaceOffsetX] = useState<string>(
+    String(parsedInitial.countertopSurface?.offsetX ?? 0)
+  );
+  const [ctSurfaceOffsetZ, setCtSurfaceOffsetZ] = useState<string>(
+    String(parsedInitial.countertopSurface?.offsetZ ?? 0)
+  );
   const [objectProperties, setObjectProperties] = useState(
     parsedInitial.other
   );
@@ -349,33 +372,86 @@ export default function ObjectEditor({
     };
   }, [initial?.fileURL, parsedInitial.geometryType]);
 
+  const resolveDefaultSurfaceDims = React.useCallback((): [number, number, number] => {
+    if (geometryType === 'parametric') {
+      const dims = evaluateParametricModel(parametricDef, parametricPreviewValues).dimensionsMeters;
+      return [
+        dims[0] > 0 ? dims[0] : 0.6,
+        dims[1] > 0 ? dims[1] : 0.9,
+        dims[2] > 0 ? dims[2] : 0.6,
+      ];
+    }
+    const sx = parseNumericDraft(sizeX, measuredDimensions?.[0] ?? 0.6);
+    const sy = parseNumericDraft(sizeY, measuredDimensions?.[1] ?? 0.9);
+    const sz = parseNumericDraft(sizeZ, measuredDimensions?.[2] ?? 0.6);
+    return [
+      sx > 0 ? sx : 0.6,
+      sy > 0 ? sy : 0.9,
+      sz > 0 ? sz : 0.6,
+    ];
+  }, [geometryType, parametricDef, parametricPreviewValues, sizeX, sizeY, sizeZ, measuredDimensions]);
+
+  const handleToggleCountertopSurface = (next: boolean) => {
+    setCountertopSurfaceEnabled(next);
+    if (next) {
+      const def = createDefaultCountertopSurfaceSpec(resolveDefaultSurfaceDims());
+      if (!(parseNumericDraft(ctSurfaceWidth, 0) > 0)) setCtSurfaceWidth(String(def.width));
+      if (!(parseNumericDraft(ctSurfaceDepth, 0) > 0)) setCtSurfaceDepth(String(def.depth));
+      if (!ctSurfaceHeight.trim() || !(parseNumericDraft(ctSurfaceHeight, -1) >= 0)) {
+        setCtSurfaceHeight(String(def.height));
+      }
+      if (!ctSurfaceOffsetX.trim()) setCtSurfaceOffsetX('0');
+      if (!ctSurfaceOffsetZ.trim()) setCtSurfaceOffsetZ('0');
+    }
+  };
+
+  const handleResetCountertopSurfaceToDims = () => {
+    const def = createDefaultCountertopSurfaceSpec(resolveDefaultSurfaceDims());
+    setCtSurfaceWidth(String(def.width));
+    setCtSurfaceDepth(String(def.depth));
+    setCtSurfaceHeight(String(def.height));
+    setCtSurfaceOffsetX('0');
+    setCtSurfaceOffsetZ('0');
+  };
+
+  const currentCountertopSurfaceSpec = React.useMemo<CountertopSurfaceSpec | null>(() => {
+    if (selectedBehaviour === 'countertop' || !countertopSurfaceEnabled) {
+      return null;
+    }
+    const defaults = createDefaultCountertopSurfaceSpec(resolveDefaultSurfaceDims());
+    const w = parseNumericDraft(ctSurfaceWidth, defaults.width);
+    const d = parseNumericDraft(ctSurfaceDepth, defaults.depth);
+    const h = parseNumericDraft(ctSurfaceHeight, defaults.height);
+    const ox = parseNumericDraft(ctSurfaceOffsetX, 0);
+    const oz = parseNumericDraft(ctSurfaceOffsetZ, 0);
+    return (
+      sanitizeCountertopSurfaceSpec({
+        width: w > 0 ? w : defaults.width,
+        depth: d > 0 ? d : defaults.depth,
+        height: h >= 0 ? h : defaults.height,
+        offsetX: ox,
+        offsetZ: oz,
+      }) ?? null
+    );
+  }, [
+    geometryType,
+    selectedBehaviour,
+    countertopSurfaceEnabled,
+    ctSurfaceWidth,
+    ctSurfaceDepth,
+    ctSurfaceHeight,
+    ctSurfaceOffsetX,
+    ctSurfaceOffsetZ,
+    resolveDefaultSurfaceDims,
+  ]);
+
   useEffect(() => {
-    const activeGlbUri =
-      geometryType === 'glb'
-        ? (pickedFile?.uri || (fileURL && resolveGeometryType(undefined, fileURL) === 'glb' ? fileURL : null))
-        : null;
-    if (!activeGlbUri) {
-      setInspectedGlbParts([]);
-      setGlbPartsLoading(false);
+    if (variantEditor) {
+      onCountertopSurfacePreviewChange?.(null);
       return;
     }
-    let active = true;
-    setGlbPartsLoading(true);
-    readGlbBytes(activeGlbUri)
-      .then((bytes) => {
-        if (!active) return;
-        setInspectedGlbParts(extractGlbParts(bytes));
-      })
-      .catch(() => {
-        if (active) setInspectedGlbParts([]);
-      })
-      .finally(() => {
-        if (active) setGlbPartsLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [geometryType, pickedFile, fileURL]);
+    onCountertopSurfacePreviewChange?.(currentCountertopSurfaceSpec);
+  }, [variantEditor, currentCountertopSurfaceSpec, onCountertopSurfacePreviewChange]);
 
   const currentCutoutSpec = React.useMemo<CountertopCutoutSpec>(() => {
     const w = Math.max(0.01, parseNumericDraft(cutoutWidth, 0.56));
@@ -639,11 +715,9 @@ export default function ObjectEditor({
         parts.push(`mount-type:${mountType}`);
         const cutoutSeg = serializeCutoutSegment(currentCutoutSpec);
         if (cutoutSeg) parts.push(cutoutSeg);
-      } else if (geometryType === 'glb') {
-        const optInSeg = serializePartListSegment('countertop-parts', countertopParts);
-        if (optInSeg) parts.push(optInSeg);
-        const optOutSeg = serializePartListSegment('excluded-countertop-parts', excludedCountertopParts);
-        if (optOutSeg) parts.push(optOutSeg);
+      } else if (selectedBehaviour !== 'countertop' && currentCountertopSurfaceSpec) {
+        const surfaceSeg = serializeCountertopSurfaceSegment(currentCountertopSurfaceSpec);
+        if (surfaceSeg) parts.push(surfaceSeg);
       }
       if (manualProps) {
         parts.push(manualProps);
@@ -1073,111 +1147,6 @@ export default function ObjectEditor({
                 })}
               </View>
             </View>
-            {selectedBehaviour !== 'countertop' && (
-              <View style={styles.countertopSectionCard}>
-                <Text style={styles.countertopSectionTitle}>
-                  Superficies de mesada (.glb)
-                </Text>
-                <Text style={formStyles.hint}>
-                  Seleccioná visualmente qué partes internas del modelo actúan como mesada recortable. Por defecto se detectan automáticamente según el tipo de material (ej. mármol/granito).
-                </Text>
-                {glbPartsLoading ? (
-                  <Text style={formStyles.hint}>Inspeccionando estructura del archivo .glb…</Text>
-                ) : inspectedGlbParts.length === 0 ? (
-                  <Text style={formStyles.hint}>
-                    Cargá un archivo .glb para inspeccionar y seleccionar sus partes o grupos.
-                  </Text>
-                ) : (
-                  <View style={styles.glbPartsList}>
-                    {inspectedGlbParts.map((part) => {
-                      const partKey = part.identifier;
-                      const slotDefault = resolveIsSlotDefaultCountertop(
-                        part.materialIndex >= 0 ? part.materialIndex : null,
-                        {
-                          slotTypes: modelSlotTypes,
-                          materialTypes,
-                          slotDisplayName: part.displayName ?? part.materialName,
-                        }
-                      );
-                      const isExplicitIn = countertopParts.includes(partKey);
-                      const isExplicitOut = excludedCountertopParts.includes(partKey);
-                      const currentState: 'auto' | 'yes' | 'no' = isExplicitIn
-                        ? 'yes'
-                        : isExplicitOut
-                          ? 'no'
-                          : 'auto';
-
-                      const setPartState = (next: 'auto' | 'yes' | 'no') => {
-                        setCountertopParts((prev) => {
-                          const without = prev.filter((k) => k !== partKey);
-                          return next === 'yes' ? [...without, partKey] : without;
-                        });
-                        setExcludedCountertopParts((prev) => {
-                          const without = prev.filter((k) => k !== partKey);
-                          return next === 'no' ? [...without, partKey] : without;
-                        });
-                        if (onHighlightPart) {
-                          onHighlightPart(part.identifier);
-                        } else if (part.materialIndex >= 0) {
-                          onHighlightSlot?.(part.materialIndex);
-                        }
-                      };
-
-                      return (
-                        <View key={part.identifier} style={styles.glbPartRow}>
-                          <Pressable
-                            style={styles.glbPartInfo}
-                            onPress={() => {
-                              if (onHighlightPart) onHighlightPart(part.identifier);
-                              else if (part.materialIndex >= 0) onHighlightSlot?.(part.materialIndex);
-                            }}
-                          >
-                            <Text style={styles.glbPartTitle} numberOfLines={1}>
-                              {part.nodeName || part.identifier}
-                            </Text>
-                            <Text style={styles.glbPartMeta} numberOfLines={1}>
-                              {part.materialIndex >= 0
-                                ? `Slot #${part.materialIndex} (${part.displayName})`
-                                : 'Sin slot de material'}
-                            </Text>
-                          </Pressable>
-                          <View style={styles.glbPartChips}>
-                            {[
-                              {
-                                id: 'auto' as const,
-                                label: `Auto (${slotDefault ? 'Mesada' : 'No'})`,
-                              },
-                              { id: 'yes' as const, label: 'Mesada' },
-                              { id: 'no' as const, label: 'Excluir' },
-                            ].map((opt) => {
-                              const active = currentState === opt.id;
-                              return (
-                                <Pressable
-                                  key={opt.id}
-                                  style={[formStyles.chip, styles.compactChip, active && formStyles.chipActive]}
-                                  onPress={() => setPartState(opt.id)}
-                                  disabled={inputsDisabled}
-                                >
-                                  <Text
-                                    style={[
-                                      formStyles.chipText,
-                                      styles.compactChipText,
-                                      active && formStyles.chipTextActive,
-                                    ]}
-                                  >
-                                    {opt.label}
-                                  </Text>
-                                </Pressable>
-                              );
-                            })}
-                          </View>
-                        </View>
-                      );
-                    })}
-                  </View>
-                )}
-              </View>
-            )}
           </>
         ) : parametricLoading ? (
           <Text style={formStyles.hint}>Cargando definición paramétrica…</Text>
@@ -1205,6 +1174,46 @@ export default function ObjectEditor({
               </View>
             )}
           </>
+        )}
+
+        {selectedBehaviour !== 'countertop' && (
+          <View style={styles.countertopSectionCard}>
+            <View style={styles.collisionHeaderRow}>
+              <Text style={styles.countertopSectionTitle}>
+                Superficie de mesada
+              </Text>
+              {countertopSurfaceEnabled && (
+                <Pressable
+                  style={styles.fitToModelBtn}
+                  onPress={handleResetCountertopSurfaceToDims}
+                  disabled={inputsDisabled}
+                >
+                  <Text style={styles.fitToModelBtnText}>Ajustar a medidas</Text>
+                </Pressable>
+              )}
+            </View>
+            <Text style={formStyles.hint}>
+              Definí la superficie plana de apoyo y calado para bachas o anafes. Ajustá Alto (Y) desde la base del módulo para evitar el zócalo o alzada trasera.
+            </Text>
+            <Toggle
+              label="Habilitar superficie de mesada"
+              value={countertopSurfaceEnabled}
+              onValueChange={handleToggleCountertopSurface}
+            />
+            {countertopSurfaceEnabled && (
+              <>
+                <View style={formStyles.row}>
+                  {renderSizeField('Ancho (X) (m)', ctSurfaceWidth, setCtSurfaceWidth)}
+                  {renderSizeField('Prof. (Z) (m)', ctSurfaceDepth, setCtSurfaceDepth)}
+                  {renderSizeField('Alto Y (m)', ctSurfaceHeight, setCtSurfaceHeight)}
+                </View>
+                <View style={formStyles.row}>
+                  {renderSizeField('Desplazamiento X (m)', ctSurfaceOffsetX, setCtSurfaceOffsetX)}
+                  {renderSizeField('Desplazamiento Z (m)', ctSurfaceOffsetZ, setCtSurfaceOffsetZ)}
+                </View>
+              </>
+            )}
+          </View>
         )}
 
         <View style={formStyles.field}>
@@ -1579,41 +1588,6 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: COLORS.textHeading,
-  },
-  glbPartsList: {
-    gap: 8,
-  },
-  glbPartRow: {
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: COLORS.border,
-    borderRadius: 8,
-    padding: 10,
-    gap: 8,
-  },
-  glbPartInfo: {
-    gap: 2,
-  },
-  glbPartTitle: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: COLORS.textHeading,
-  },
-  glbPartMeta: {
-    fontSize: 11,
-    color: COLORS.textMuted,
-  },
-  glbPartChips: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-  },
-  compactChip: {
-    paddingVertical: 5,
-    paddingHorizontal: 10,
-  },
-  compactChipText: {
-    fontSize: 11,
   },
   syncPartsBox: {
     marginBottom: 12,

@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { MaterialMeta, MaterialType, ObjectMaterialType } from '../../../services/api';
 import {
     CountertopSnapMatch,
+    countertopSurfaceSpecToLocalBounds,
     createDefaultCutoutSpec,
     LocalCountertopPartBounds,
     resolveCountertopSnap,
@@ -19,6 +20,7 @@ import {
     disposeMeshCsgCache,
     extractWorldFixtureCutters,
     MeshCsgCacheEntry,
+    WorldFixtureCutter,
 } from '../../../services/csgCutout';
 import { normalizeTypeName, resolveMaterialValue } from '../../../services/designMaterialDefaults';
 import { extractGlbParts, GlbPart, readGlbBytes, sanitizeNodeName } from '../../../services/glbParts';
@@ -329,6 +331,17 @@ function AdditiveVariantMesh({
     materialDataById,
     objectSlotTypes,
     typeToDesignSlot,
+    worldCutters,
+    isCountertopFixture,
+    isDragging,
+    position,
+    rotation,
+    origin,
+    moduleProperties,
+    countertopPartsOverride,
+    materialTypes,
+    materials,
+    onVariantCountertopSurfaces,
 }: {
     variant: ObjectVariant;
     modelScale?: number;
@@ -344,21 +357,40 @@ function AdditiveVariantMesh({
     materialDataById?: Record<string, AppliedMaterial>;
     objectSlotTypes?: ObjectMaterialType[] | null;
     typeToDesignSlot?: Record<string, string>;
+    worldCutters: WorldFixtureCutter[];
+    isCountertopFixture: boolean;
+    isDragging: boolean;
+    position: [number, number, number];
+    rotation?: number;
+    origin: [number, number, number];
+    moduleProperties?: import('../../../services/api').ObjectProperties;
+    countertopPartsOverride?: import('../../../services/countertopSurfaces').CountertopPartOverride;
+    materialTypes?: MaterialType[];
+    materials?: MaterialMeta[];
+    onVariantCountertopSurfaces?: (variantId: string, surfaces: LocalCountertopPartBounds[]) => void;
 }) {
     const isParametric = isVariantParametric(variant);
     const { localUri, isLoading, error } = useDownload3dModel(variant.fileURL, `${variant.id}:${hashString(variant.fileURL)}`);
     const [parametricDef, setParametricDef] = useState<ParametricModelDefinition | null>(null);
+    const parametricHostGroup = useMemo(() => new THREE.Group(), []);
     const groupRef = useRef<THREE.Group | null>(null);
     const edgeLinesRef = useRef<THREE.LineSegments[]>([]);
+    const csgCacheRef = useRef<Map<THREE.Mesh, MeshCsgCacheEntry>>(new Map());
     const meshOriginalsRef = useRef<WeakMap<THREE.Mesh, THREE.Material>>(new WeakMap());
+    const groupVersionRef = useRef(0);
     const [groupVersion, setGroupVersion] = useState(0);
+    const [groupReady, setGroupReady] = useState(false);
     const [slotMaps, setSlotMaps] = useState<SlotIndexMaps | null>(null);
     const [slotMapsReady, setSlotMapsReady] = useState(false);
     const applyVersionRef = useRef(0);
 
     const handleGltfReady = useCallback((group: THREE.Group | null) => {
+        disposeMeshCsgCache(csgCacheRef.current, true);
         groupRef.current = group;
-        if (!group) return;
+        if (!group) {
+            setGroupReady(false);
+            return;
+        }
         group.traverse((child) => {
             if (child instanceof THREE.Mesh && child.material && !Array.isArray(child.material)) {
                 if (!meshOriginalsRef.current.has(child)) {
@@ -366,7 +398,9 @@ function AdditiveVariantMesh({
                 }
             }
         });
-        setGroupVersion(v => v + 1);
+        groupVersionRef.current += 1;
+        setGroupReady(true);
+        setGroupVersion(groupVersionRef.current);
     }, []);
 
     useEffect(() => {
@@ -376,6 +410,7 @@ function AdditiveVariantMesh({
         }
         let cancelled = false;
         setSlotMapsReady(false);
+        setGroupReady(false);
         loadParametricModelFromUri(localUri)
             .then((def) => {
                 if (!cancelled) setParametricDef(def);
@@ -394,20 +429,81 @@ function AdditiveVariantMesh({
         [isParametric, parametricDef, parametricValues]
     );
 
-    const parametricBuilt = React.useMemo(
-        () => (evaluatedParametric ? buildParametricSceneGroup(evaluatedParametric) : null),
-        [evaluatedParametric]
-    );
+    const onVariantCountertopSurfacesRef = useRef(onVariantCountertopSurfaces);
+    onVariantCountertopSurfacesRef.current = onVariantCountertopSurfaces;
 
     useEffect(() => {
-        if (!isParametric) return;
-        if (!parametricBuilt || !evaluatedParametric) {
+        if (!isParametric || isCountertopFixture || !evaluatedParametric) {
+            onVariantCountertopSurfacesRef.current?.(variant.id, []);
+            return;
+        }
+        const slotMap = new Map<number, string>();
+        for (const s of evaluatedParametric.slots) slotMap.set(s.slot, s.displayName);
+        const discovered: LocalCountertopPartBounds[] = [];
+        for (const board of evaluatedParametric.boards) {
+            const isCt = resolveParametricBoardIsCountertop(board, {
+                moduleProperties,
+                instanceOverride: countertopPartsOverride,
+                slotTypes: objectSlotTypes,
+                materialTypes,
+                materialOverrides,
+                globalMaterials: globalMaterialsRaw,
+                materials,
+                slotDisplayName: slotMap.get(board.materialSlot),
+            });
+            if (!isCt) continue;
+            discovered.push({
+                partKey: `variant:${variant.id}:${board.id}`,
+                slot: board.materialSlot,
+                label: board.name,
+                localX: board.xM,
+                localY: board.yM,
+                localZ: board.zM,
+                width: board.widthM,
+                height: board.heightM,
+                depth: board.depthM,
+            });
+        }
+        onVariantCountertopSurfacesRef.current?.(variant.id, discovered);
+    }, [
+        isParametric,
+        isCountertopFixture,
+        evaluatedParametric,
+        variant.id,
+        moduleProperties,
+        countertopPartsOverride,
+        objectSlotTypes,
+        materialTypes,
+        materialOverrides,
+        globalMaterialsRaw,
+        materials,
+    ]);
+
+    useEffect(() => {
+        return () => {
+            onVariantCountertopSurfacesRef.current?.(variant.id, []);
+        };
+    }, [variant.id]);
+
+    useEffect(() => {
+        if (!isParametric) {
+            parametricHostGroup.clear();
+            return;
+        }
+        if (!evaluatedParametric) {
+            disposeMeshCsgCache(csgCacheRef.current, true);
+            parametricHostGroup.clear();
             groupRef.current = null;
             setSlotMaps(null);
             setSlotMapsReady(false);
+            setGroupReady(false);
             return;
         }
-        const group = parametricBuilt.group;
+        const built = buildParametricSceneGroup(evaluatedParametric);
+        const group = built.group;
+        disposeMeshCsgCache(csgCacheRef.current, true);
+        parametricHostGroup.clear();
+        parametricHostGroup.add(group);
         groupRef.current = group;
         meshOriginalsRef.current = new WeakMap();
         group.traverse((child) => {
@@ -416,12 +512,18 @@ function AdditiveVariantMesh({
             }
         });
         setSlotMaps(buildParametricSlotIndexMaps(evaluatedParametric.slots));
+        groupVersionRef.current += 1;
         setSlotMapsReady(true);
-        setGroupVersion(v => v + 1);
+        setGroupReady(true);
+        setGroupVersion(groupVersionRef.current);
         return () => {
-            parametricBuilt.disposeGeometries();
+            disposeEdgeOutlines(edgeLinesRef.current);
+            edgeLinesRef.current = [];
+            disposeMeshCsgCache(csgCacheRef.current, true);
+            parametricHostGroup.remove(group);
+            built.disposeGeometries();
         };
-    }, [isParametric, parametricBuilt, evaluatedParametric]);
+    }, [isParametric, evaluatedParametric, parametricHostGroup]);
 
     useEffect(() => {
         if (isParametric || !localUri) return;
@@ -528,16 +630,57 @@ function AdditiveVariantMesh({
 
     useEffect(() => {
         const group = groupRef.current;
-        if (!group) return;
+        if (!group || !groupReady) return;
 
         const lines = createEdgeOutlines(group);
         edgeLinesRef.current = lines;
 
         return () => {
-            disposeEdgeOutlines(lines);
+            disposeEdgeOutlines(edgeLinesRef.current);
             edgeLinesRef.current = [];
         };
-    }, [localUri, groupVersion]);
+    }, [localUri, groupReady, groupVersion]);
+
+    useEffect(() => {
+        const cache = csgCacheRef.current;
+        return () => {
+            disposeMeshCsgCache(cache, true);
+        };
+    }, []);
+
+    useEffect(() => {
+        if (isCountertopFixture || isDragging || isLoading || !groupReady) return;
+        const group = groupRef.current;
+        if (!group || !group.parent) return;
+
+        const stats = applyWorldCutoutsToObject(
+            group,
+            worldCutters,
+            csgCacheRef.current,
+            `${groupVersionRef.current}`
+        );
+
+        if (stats.cutMeshes > 0 || stats.restoredMeshes > 0 || stats.fallbackMeshes > 0) {
+            if (edgeLinesRef.current.length > 0) {
+                disposeEdgeOutlines(edgeLinesRef.current);
+            }
+            const nextLines = createEdgeOutlines(group);
+            edgeLinesRef.current = nextLines;
+            updateEdgeOutlines(nextLines, !!hideObject, !!isSelected);
+        }
+    }, [
+        isCountertopFixture,
+        isDragging,
+        isLoading,
+        groupReady,
+        groupVersion,
+        worldCutters,
+        position,
+        rotation,
+        origin,
+        hideObject,
+        isSelected,
+    ]);
 
     useEffect(() => {
         const group = groupRef.current;
@@ -546,7 +689,7 @@ function AdditiveVariantMesh({
             if (child instanceof THREE.Mesh) child.visible = !hideObject;
         });
         updateEdgeOutlines(edgeLinesRef.current, !!hideObject, !!isSelected);
-    }, [hideObject, isSelected, groupVersion]);
+    }, [hideObject, isSelected, groupReady, groupVersion]);
 
     const [gltfFailed, setGltfFailed] = useState(false);
 
@@ -566,10 +709,9 @@ function AdditiveVariantMesh({
     if (isLoading || error || !localUri || gltfFailed) return null;
 
     if (isParametric) {
-        if (!parametricBuilt) return null;
         return (
             <group {...gltfHandlers}>
-                <primitive object={parametricBuilt.group} dispose={null} />
+                <primitive object={parametricHostGroup} dispose={null} />
             </group>
         );
     }
@@ -846,9 +988,11 @@ export function DesignObject3D({
         setGltfFailed(false);
     }, [localUri]);
 
+    const parametricHostGroup = useMemo(() => new THREE.Group(), []);
     const gltfRef = useRef<THREE.Group | null>(null);
     const edgeLinesRef = useRef<THREE.LineSegments[]>([]);
     const csgCacheRef = useRef<Map<THREE.Mesh, MeshCsgCacheEntry>>(new Map());
+    const gltfVersionRef = useRef(0);
     const meshOriginalMaterialsRef = useRef<WeakMap<THREE.Mesh, THREE.Material>>(new WeakMap());
     const originalMaterialsRef = useRef<Map<number, THREE.Material>>(new Map());
     const slotMapsRef = useRef<SlotIndexMaps | null>(null);
@@ -887,10 +1031,6 @@ export function DesignObject3D({
         [isParametric, parametricDef, obj.parametricValues]
     );
 
-    const parametricBuilt = React.useMemo(
-        () => (evaluatedParametric ? buildParametricSceneGroup(evaluatedParametric) : null),
-        [evaluatedParametric]
-    );
     const [gltfVersion, setGltfVersion] = useState(0);
     const onSlotsDiscoveredRef = useRef(onSlotsDiscovered);
     onSlotsDiscoveredRef.current = onSlotsDiscovered;
@@ -898,6 +1038,7 @@ export function DesignObject3D({
     onCountertopSurfacesDiscoveredRef.current = onCountertopSurfacesDiscovered;
 
     const handleGltfReady = useCallback((group: THREE.Group | null) => {
+      disposeMeshCsgCache(csgCacheRef.current, true);
       gltfRef.current = group;
       if (!group) {
         setGroupReady(false);
@@ -913,9 +1054,10 @@ export function DesignObject3D({
         }
       });
 
+      gltfVersionRef.current += 1;
       setTexturesResolved(false);
       setGroupReady(true);
-      setGltfVersion(version => version + 1);
+      setGltfVersion(gltfVersionRef.current);
     }, []);
 
     useEffect(() => {
@@ -957,8 +1099,13 @@ export function DesignObject3D({
     ]);
 
     useEffect(() => {
-      if (!isParametric) return;
-      if (!parametricBuilt || !evaluatedParametric) {
+      if (!isParametric) {
+        parametricHostGroup.clear();
+        return;
+      }
+      if (!evaluatedParametric) {
+        disposeMeshCsgCache(csgCacheRef.current, true);
+        parametricHostGroup.clear();
         gltfRef.current = null;
         setGroupReady(false);
         setSlotMapsReady(false);
@@ -966,7 +1113,11 @@ export function DesignObject3D({
         return;
       }
 
-      const group = parametricBuilt.group;
+      const built = buildParametricSceneGroup(evaluatedParametric);
+      const group = built.group;
+      disposeMeshCsgCache(csgCacheRef.current, true);
+      parametricHostGroup.clear();
+      parametricHostGroup.add(group);
       gltfRef.current = group;
       meshOriginalMaterialsRef.current = new WeakMap();
       const preserved = new Map<number, THREE.Material>();
@@ -985,10 +1136,11 @@ export function DesignObject3D({
 
       originalMaterialsRef.current = preserved;
       slotMapsRef.current = buildParametricSlotIndexMaps(evaluatedParametric.slots);
+      gltfVersionRef.current += 1;
       setSlotMapsReady(true);
       setTexturesResolved(false);
       setGroupReady(true);
-      setGltfVersion(version => version + 1);
+      setGltfVersion(gltfVersionRef.current);
 
       if (evaluatedParametric.slots.length > 0 && !slotsDiscoveredRef.current) {
         slotsDiscoveredRef.current = true;
@@ -996,9 +1148,13 @@ export function DesignObject3D({
       }
 
       return () => {
-        parametricBuilt.disposeGeometries();
+        disposeEdgeOutlines(edgeLinesRef.current);
+        edgeLinesRef.current = [];
+        disposeMeshCsgCache(csgCacheRef.current, true);
+        parametricHostGroup.remove(group);
+        built.disposeGeometries();
       };
-    }, [isParametric, parametricBuilt, evaluatedParametric, obj.id]);
+    }, [isParametric, evaluatedParametric, obj.id, parametricHostGroup]);
 
     useEffect(() => {
       const group = gltfRef.current;
@@ -1008,7 +1164,7 @@ export function DesignObject3D({
       edgeLinesRef.current = lines;
 
       return () => {
-        disposeEdgeOutlines(lines);
+        disposeEdgeOutlines(edgeLinesRef.current);
         edgeLinesRef.current = [];
       };
     }, [groupReady, gltfVersion]);
@@ -1024,18 +1180,18 @@ export function DesignObject3D({
       return () => {
         disposeMeshCsgCache(cache, true);
       };
-    }, [gltfVersion]);
+    }, []);
 
     useEffect(() => {
-      if (isCountertopFixture || isDragging || !groupReady) return;
+      if (isCountertopFixture || isDragging || isLoading || !groupReady) return;
       const group = gltfRef.current;
-      if (!group) return;
+      if (!group || !group.parent) return;
 
       const stats = applyWorldCutoutsToObject(
         group,
         worldCutters,
         csgCacheRef.current,
-        `${gltfVersion}`
+        `${gltfVersionRef.current}`
       );
 
       if (stats.cutMeshes > 0 || stats.restoredMeshes > 0 || stats.fallbackMeshes > 0) {
@@ -1049,6 +1205,7 @@ export function DesignObject3D({
     }, [
       isCountertopFixture,
       isDragging,
+      isLoading,
       groupReady,
       gltfVersion,
       texturesResolved,
@@ -1132,6 +1289,36 @@ export function DesignObject3D({
     const modelKey = `${obj.modelId}:${obj.version}`;
     const objectSlotTypes = slotTypesByModel ? slotTypesByModel[modelKey] ?? null : undefined;
 
+    const variantCountertopSurfacesRef = useRef<Record<string, LocalCountertopPartBounds[]>>({});
+    const [variantSurfacesVersion, setVariantSurfacesVersion] = useState(0);
+
+    const handleVariantCountertopSurfaces = useCallback((variantId: string, surfaces: LocalCountertopPartBounds[]) => {
+      const prev = variantCountertopSurfacesRef.current[variantId];
+      if (surfaces.length === 0) {
+        if (prev && prev.length > 0) {
+          delete variantCountertopSurfacesRef.current[variantId];
+          setVariantSurfacesVersion((v) => v + 1);
+        }
+        return;
+      }
+      if (JSON.stringify(prev ?? []) !== JSON.stringify(surfaces)) {
+        variantCountertopSurfacesRef.current[variantId] = surfaces;
+        setVariantSurfacesVersion((v) => v + 1);
+      }
+    }, []);
+
+    useEffect(() => {
+      const activeIds = new Set(additiveMeshes.map((v) => v.id));
+      let changed = false;
+      for (const id of Object.keys(variantCountertopSurfacesRef.current)) {
+        if (!activeIds.has(id)) {
+          delete variantCountertopSurfacesRef.current[id];
+          changed = true;
+        }
+      }
+      if (changed) setVariantSurfacesVersion((v) => v + 1);
+    }, [additiveMeshes]);
+
     useEffect(() => {
       if (!onCountertopSurfacesDiscoveredRef.current) return;
       if (obj.objectProperties?.movingBehaviour === 'countertop') {
@@ -1140,6 +1327,26 @@ export function DesignObject3D({
           onCountertopSurfacesDiscoveredRef.current(obj.id, []);
         }
         return;
+      }
+
+      if (obj.objectProperties?.countertopSurface) {
+        const explicitBounds = countertopSurfaceSpecToLocalBounds(
+          obj.objectProperties.countertopSurface,
+          dimensions
+        );
+        const discovered = explicitBounds ? [explicitBounds] : [];
+        const sig = JSON.stringify(discovered);
+        if (sig !== lastCountertopSigRef.current) {
+          lastCountertopSigRef.current = sig;
+          onCountertopSurfacesDiscoveredRef.current(obj.id, discovered);
+        }
+        return;
+      }
+
+      const activeVariantSurfaces: LocalCountertopPartBounds[] = [];
+      for (const variant of additiveMeshes) {
+        const list = variantCountertopSurfacesRef.current[variant.id];
+        if (list && list.length > 0) activeVariantSurfaces.push(...list);
       }
 
       if (isParametric) {
@@ -1171,6 +1378,7 @@ export function DesignObject3D({
             depth: board.depthM,
           });
         }
+        discovered.push(...activeVariantSurfaces);
         const sig = JSON.stringify(discovered);
         if (sig !== lastCountertopSigRef.current) {
           lastCountertopSigRef.current = sig;
@@ -1183,20 +1391,23 @@ export function DesignObject3D({
       if (!group || !groupReady || !slotMapsReady) return;
       if (obj.modelId && slotTypesByModel && objectSlotTypes === undefined) return;
 
-      const discovered = measureGlbCountertopBoundsInParent(
-        group,
-        slotMapsRef.current,
-        glbPartsRef.current,
-        {
-          moduleProperties: obj.objectProperties,
-          instanceOverride: obj.countertopPartsOverride,
-          slotTypes: objectSlotTypes,
-          materialTypes,
-          materialOverrides: obj.materialOverrides,
-          globalMaterials: globalMaterialsRaw,
-          materials,
-        }
-      );
+      const discovered = [
+        ...measureGlbCountertopBoundsInParent(
+          group,
+          slotMapsRef.current,
+          glbPartsRef.current,
+          {
+            moduleProperties: obj.objectProperties,
+            instanceOverride: obj.countertopPartsOverride,
+            slotTypes: objectSlotTypes,
+            materialTypes,
+            materialOverrides: obj.materialOverrides,
+            globalMaterials: globalMaterialsRaw,
+            materials,
+          }
+        ),
+        ...activeVariantSurfaces,
+      ];
       const sig = JSON.stringify(discovered);
       if (sig !== lastCountertopSigRef.current) {
         lastCountertopSigRef.current = sig;
@@ -1205,10 +1416,15 @@ export function DesignObject3D({
     }, [
       isParametric,
       evaluatedParametric,
+      additiveMeshes,
+      variantSurfacesVersion,
       groupReady,
       slotMapsReady,
       gltfVersion,
       modelScale,
+      dimensions[0],
+      dimensions[1],
+      dimensions[2],
       obj.id,
       obj.modelId,
       obj.objectProperties,
@@ -1704,9 +1920,7 @@ export function DesignObject3D({
                  {isParametric ? (
                      <>
                          <group {...gltfHandlers}>
-                             {parametricBuilt && (
-                                 <primitive object={parametricBuilt.group} dispose={null} />
-                             )}
+                             <primitive object={parametricHostGroup} dispose={null} />
                          </group>
                          {additiveMeshes.map((variant) => (
                              <AdditiveVariantMesh
@@ -1725,6 +1939,17 @@ export function DesignObject3D({
                                  materialDataById={materialDataById}
                                  objectSlotTypes={objectSlotTypes}
                                  typeToDesignSlot={typeToDesignSlot}
+                                 worldCutters={worldCutters}
+                                 isCountertopFixture={isCountertopFixture}
+                                 isDragging={isDragging}
+                                 position={position}
+                                 rotation={rotation}
+                                 origin={origin}
+                                 moduleProperties={obj.objectProperties}
+                                 countertopPartsOverride={obj.countertopPartsOverride}
+                                 materialTypes={materialTypes}
+                                 materials={materials}
+                                 onVariantCountertopSurfaces={handleVariantCountertopSurfaces}
                              />
                          ))}
                      </>
@@ -1760,6 +1985,17 @@ export function DesignObject3D({
                                  materialDataById={materialDataById}
                                  objectSlotTypes={objectSlotTypes}
                                  typeToDesignSlot={typeToDesignSlot}
+                                 worldCutters={worldCutters}
+                                 isCountertopFixture={isCountertopFixture}
+                                 isDragging={isDragging}
+                                 position={position}
+                                 rotation={rotation}
+                                 origin={origin}
+                                 moduleProperties={obj.objectProperties}
+                                 countertopPartsOverride={obj.countertopPartsOverride}
+                                 materialTypes={materialTypes}
+                                 materials={materials}
+                                 onVariantCountertopSurfaces={handleVariantCountertopSurfaces}
                              />
                          ))}
                      </group>
@@ -1780,6 +2016,17 @@ export function DesignObject3D({
                              materialDataById={materialDataById}
                              objectSlotTypes={objectSlotTypes}
                              typeToDesignSlot={typeToDesignSlot}
+                             worldCutters={worldCutters}
+                             isCountertopFixture={isCountertopFixture}
+                             isDragging={isDragging}
+                             position={position}
+                             rotation={rotation}
+                             origin={origin}
+                             moduleProperties={obj.objectProperties}
+                             countertopPartsOverride={obj.countertopPartsOverride}
+                             materialTypes={materialTypes}
+                             materials={materials}
+                             onVariantCountertopSurfaces={handleVariantCountertopSurfaces}
                          />
                      ))}
                  </>

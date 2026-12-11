@@ -56,20 +56,8 @@ export function createElevationModel(
   const fitted = new THREE.Group();
   fitted.scale.set(object.dimensions[0] / (size.x || 1), object.dimensions[1] / (size.y || 1), object.dimensions[2] / (size.z || 1));
   fitted.add(centered);
-  if (worldCutters.length > 0 && object.objectProperties?.movingBehaviour !== 'countertop') {
-    const worldWrapper = new THREE.Group();
-    worldWrapper.position.set(object.position[0], object.position[1], object.position[2]);
-    worldWrapper.rotation.set(0, object.rotation || 0, 0);
-    fitted.position.set(object.dimensions[0] / 2, object.dimensions[1] / 2, object.dimensions[2] / 2);
-    worldWrapper.add(fitted);
-    applyWorldCutoutsToObject(worldWrapper, worldCutters, csgCache);
-    worldWrapper.remove(fitted);
-    fitted.position.set(0, 0, 0);
-  }
-  styleGroupMeshes(fitted);
-  const elevation = new THREE.Group();
-  elevation.rotation.y = getElevationRotation(object.rotation, wall);
-  elevation.add(fitted);
+  const elevationContent = new THREE.Group();
+  elevationContent.add(fitted);
   for (const paramExtra of parametricExtras) {
     const extraClone = paramExtra.clone(true);
     extraClone.position.set(
@@ -77,14 +65,29 @@ export function createElevationModel(
       -object.dimensions[1] / 2,
       -object.dimensions[2] / 2
     );
-    styleGroupMeshes(extraClone);
-    elevation.add(extraClone);
+    elevationContent.add(extraClone);
   }
+  if (worldCutters.length > 0 && object.objectProperties?.movingBehaviour !== 'countertop') {
+    const worldWrapper = new THREE.Group();
+    worldWrapper.position.set(object.position[0], object.position[1], object.position[2]);
+    worldWrapper.rotation.set(0, object.rotation || 0, 0);
+    elevationContent.position.set(object.dimensions[0] / 2, object.dimensions[1] / 2, object.dimensions[2] / 2);
+    worldWrapper.add(elevationContent);
+    applyWorldCutoutsToObject(worldWrapper, worldCutters, csgCache);
+    worldWrapper.remove(elevationContent);
+    elevationContent.position.set(0, 0, 0);
+  }
+  styleGroupMeshes(elevationContent);
+  const elevation = new THREE.Group();
+  elevation.rotation.y = getElevationRotation(object.rotation, wall);
+  elevation.add(elevationContent);
   return {
     scene: elevation,
     dispose: () => {
       geometries.forEach(geometry => geometry.dispose());
-      disposeMeshCsgCache(csgCache);
+      if (csgCache.size > 0) {
+        disposeMeshCsgCache(csgCache);
+      }
       faceMaterial.dispose();
       edgeMaterial.dispose();
     },
@@ -173,7 +176,9 @@ export function createParametricElevationModel(
     scene: elevation,
     dispose: () => {
       geometries.forEach((geometry) => geometry.dispose());
-      disposeMeshCsgCache(csgCache);
+      if (csgCache.size > 0) {
+        disposeMeshCsgCache(csgCache);
+      }
       faceMaterial.dispose();
       edgeMaterial.dispose();
     },

@@ -3,6 +3,7 @@ import type {
   CountertopCutoutShape,
   CountertopCutoutSpec,
   CountertopMountType,
+  CountertopSurfaceSpec,
   MaterialMeta,
   MaterialType,
   ObjectMaterialType,
@@ -528,6 +529,160 @@ function roundCoord(val: number): number {
   return Math.round(val * 10000) / 10000;
 }
 
+export function sanitizeCountertopSurfaceSpec(
+  raw: Partial<CountertopSurfaceSpec> | undefined | null,
+  fallbackDimensions?: [number, number, number]
+): CountertopSurfaceSpec | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const fallbackW = fallbackDimensions && fallbackDimensions[0] > 0 ? fallbackDimensions[0] : NaN;
+  const fallbackH = fallbackDimensions && fallbackDimensions[1] >= 0 ? fallbackDimensions[1] : NaN;
+  const fallbackD = fallbackDimensions && fallbackDimensions[2] > 0 ? fallbackDimensions[2] : NaN;
+
+  const width =
+    typeof raw.width === 'number' && Number.isFinite(raw.width) && raw.width > 0
+      ? raw.width
+      : fallbackW;
+  const depth =
+    typeof raw.depth === 'number' && Number.isFinite(raw.depth) && raw.depth > 0
+      ? raw.depth
+      : fallbackD;
+  const height =
+    typeof raw.height === 'number' && Number.isFinite(raw.height) && raw.height >= 0
+      ? raw.height
+      : fallbackH;
+
+  if (!(Number.isFinite(width) && width > 0 && Number.isFinite(depth) && depth > 0 && Number.isFinite(height) && height >= 0)) {
+    return undefined;
+  }
+
+  const offsetX =
+    typeof raw.offsetX === 'number' && Number.isFinite(raw.offsetX) ? raw.offsetX : 0;
+  const offsetZ =
+    typeof raw.offsetZ === 'number' && Number.isFinite(raw.offsetZ) ? raw.offsetZ : 0;
+  const thickness =
+    typeof raw.thickness === 'number' && Number.isFinite(raw.thickness) && raw.thickness > 0
+      ? Math.max(0.001, raw.thickness)
+      : undefined;
+
+  return {
+    width,
+    depth,
+    height,
+    ...(offsetX !== 0 ? { offsetX } : {}),
+    ...(offsetZ !== 0 ? { offsetZ } : {}),
+    ...(thickness !== undefined ? { thickness } : {}),
+  };
+}
+
+export function createDefaultCountertopSurfaceSpec(
+  dimensions?: [number, number, number]
+): CountertopSurfaceSpec {
+  const width = dimensions && dimensions[0] > 0 ? roundCoord(dimensions[0]) : 0.6;
+  const height = dimensions && dimensions[1] > 0 ? roundCoord(dimensions[1]) : 0.9;
+  const depth = dimensions && dimensions[2] > 0 ? roundCoord(dimensions[2]) : 0.6;
+  return { width, depth, height };
+}
+
+export function parseCountertopSurfaceSegment(raw: string): CountertopSurfaceSpec | undefined {
+  let body = raw.trim();
+  const prefix = 'countertop-surface:';
+  const idx = body.toLowerCase().indexOf(prefix);
+  if (idx !== -1) {
+    body = body.slice(idx + prefix.length);
+    const semi = body.indexOf(';');
+    if (semi !== -1) body = body.slice(0, semi);
+  }
+  if (!body) return undefined;
+
+  const map: Record<string, string> = {};
+  for (const pair of body.split(',')) {
+    const trimmed = pair.trim();
+    if (!trimmed) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq === -1) continue;
+    const k = trimmed.slice(0, eq).trim().toLowerCase();
+    const v = trimmed.slice(eq + 1).trim();
+    if (k) map[k] = v;
+  }
+
+  const width = map.width !== undefined ? Number(map.width) : NaN;
+  const depth = map.depth !== undefined ? Number(map.depth) : NaN;
+  const height = map.height !== undefined ? Number(map.height) : NaN;
+  if (!(Number.isFinite(width) && width > 0 && Number.isFinite(depth) && depth > 0 && Number.isFinite(height) && height >= 0)) {
+    return undefined;
+  }
+
+  const offsetX =
+    map.offsetx !== undefined
+      ? Number(map.offsetx)
+      : map['offset-x'] !== undefined
+        ? Number(map['offset-x'])
+        : undefined;
+  const offsetZ =
+    map.offsetz !== undefined
+      ? Number(map.offsetz)
+      : map['offset-z'] !== undefined
+        ? Number(map['offset-z'])
+        : undefined;
+  const thickness = map.thickness !== undefined ? Number(map.thickness) : undefined;
+
+  return sanitizeCountertopSurfaceSpec({
+    width,
+    depth,
+    height,
+    ...(offsetX !== undefined && Number.isFinite(offsetX) ? { offsetX } : {}),
+    ...(offsetZ !== undefined && Number.isFinite(offsetZ) ? { offsetZ } : {}),
+    ...(thickness !== undefined && Number.isFinite(thickness) && thickness > 0 ? { thickness } : {}),
+  });
+}
+
+export function serializeCountertopSurfaceSegment(
+  spec: CountertopSurfaceSpec | undefined | null
+): string {
+  const clean = sanitizeCountertopSurfaceSpec(spec);
+  if (!clean) return '';
+  const pairs: string[] = [
+    `width=${roundCoord(clean.width)}`,
+    `depth=${roundCoord(clean.depth)}`,
+    `height=${roundCoord(clean.height)}`,
+  ];
+  if (clean.offsetX !== undefined && Math.abs(clean.offsetX) > 1e-6) {
+    pairs.push(`offsetX=${roundCoord(clean.offsetX)}`);
+  }
+  if (clean.offsetZ !== undefined && Math.abs(clean.offsetZ) > 1e-6) {
+    pairs.push(`offsetZ=${roundCoord(clean.offsetZ)}`);
+  }
+  if (clean.thickness !== undefined && clean.thickness > 0) {
+    pairs.push(`thickness=${roundCoord(clean.thickness)}`);
+  }
+  return `countertop-surface:${pairs.join(',')}`;
+}
+
+export function countertopSurfaceSpecToLocalBounds(
+  spec: CountertopSurfaceSpec,
+  dimensions: [number, number, number]
+): LocalCountertopPartBounds | null {
+  const clean = sanitizeCountertopSurfaceSpec(spec, dimensions);
+  if (!clean) return null;
+  const thickness =
+    clean.thickness !== undefined && clean.thickness > 0
+      ? Math.max(0.001, clean.thickness)
+      : Math.min(DEFAULT_COUNTERTOP_THICKNESS_M, Math.max(0.001, clean.height));
+  const localX = dimensions[0] / 2 + (clean.offsetX ?? 0) - clean.width / 2;
+  const localZ = dimensions[2] / 2 + (clean.offsetZ ?? 0) - clean.depth / 2;
+  const localY = clean.height - thickness;
+  return {
+    partKey: 'countertop_surface',
+    label: 'Superficie de mesada',
+    localX,
+    localY,
+    localZ,
+    width: clean.width,
+    height: thickness,
+    depth: clean.depth,
+  };
+}
+
 export function localBoxToWorldSurface(
   parentObjectId: string,
   parentPosition: [number, number, number],
@@ -780,6 +935,16 @@ export function discoverObjectCountertopSurfaces(
 ): WorldCountertopSurface[] {
   if (obj.hidden) return [];
   if (obj.objectProperties?.movingBehaviour === 'countertop') return [];
+
+  if (obj.objectProperties?.countertopSurface) {
+    const explicitBounds = countertopSurfaceSpecToLocalBounds(
+      obj.objectProperties.countertopSurface,
+      obj.dimensions
+    );
+    return explicitBounds
+      ? [localBoxToWorldSurface(obj.id, obj.position, obj.rotation || 0, explicitBounds)]
+      : [];
+  }
 
   const slotTypes =
     obj.slotTypes ??

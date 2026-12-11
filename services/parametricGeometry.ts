@@ -52,6 +52,7 @@ export function createParametricBoardGeometry(
   }
 
   uvAttr.needsUpdate = true;
+  geometry.computeBoundingBox();
   return geometry;
 }
 

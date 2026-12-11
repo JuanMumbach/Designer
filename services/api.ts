@@ -297,6 +297,15 @@ export interface CountertopCutoutSpec {
   offsetZ?: number;
 }
 
+export interface CountertopSurfaceSpec {
+  width: number;
+  depth: number;
+  height: number;
+  offsetX?: number;
+  offsetZ?: number;
+  thickness?: number;
+}
+
 export interface ObjectProperties {
   geometryType?: 'glb' | 'parametric';
   unit?: import('./modelUnits').ModelUnit;
@@ -305,6 +314,7 @@ export interface ObjectProperties {
   defaultVariants?: Record<string, string | null>;
   countertopParts?: string[];
   excludedCountertopParts?: string[];
+  countertopSurface?: CountertopSurfaceSpec;
   mountType?: CountertopMountType;
   cutout?: CountertopCutoutSpec;
 }

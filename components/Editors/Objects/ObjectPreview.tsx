@@ -4,8 +4,8 @@ import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } fr
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import * as THREE from 'three';
 import PreviewEnvironment from '../PreviewScene';
-import { CountertopCutoutSpec, CountertopMountType } from '../../../services/api';
-import { sanitizeCutoutSpec } from '../../../services/countertopSurfaces';
+import { CountertopCutoutSpec, CountertopMountType, CountertopSurfaceSpec } from '../../../services/api';
+import { sanitizeCountertopSurfaceSpec, sanitizeCutoutSpec } from '../../../services/countertopSurfaces';
 import {
   createCutoutGuideVolumeGeometry,
   createCutoutOutlinePoints,
@@ -668,6 +668,69 @@ function CollisionBoxOverlay({
   );
 }
 
+function CountertopSurfaceGuide3D({
+  spec,
+  modelBounds,
+  isParametric,
+  parametricDimensions,
+}: {
+  spec: CountertopSurfaceSpec;
+  modelBounds: { min: [number, number, number]; max: [number, number, number] } | null;
+  isParametric?: boolean;
+  parametricDimensions?: [number, number, number] | null;
+}) {
+  const clean = useMemo(() => sanitizeCountertopSurfaceSpec(spec), [spec]);
+
+  const placement = useMemo(() => {
+    if (!clean) return null;
+    const previewW = Math.max(0.01, isParametric ? clean.width : clean.depth);
+    const previewD = Math.max(0.01, isParametric ? clean.depth : clean.width);
+    const centerX = isParametric
+      ? (parametricDimensions ? parametricDimensions[0] / 2 : clean.width / 2) + (clean.offsetX ?? 0)
+      : (modelBounds ? (modelBounds.min[0] + modelBounds.max[0]) / 2 : 0) + (clean.offsetZ ?? 0);
+    const centerZ = isParametric
+      ? (parametricDimensions ? parametricDimensions[2] / 2 : clean.depth / 2) + (clean.offsetZ ?? 0)
+      : (modelBounds ? (modelBounds.min[2] + modelBounds.max[2]) / 2 : 0) - (clean.offsetX ?? 0);
+    const minY = isParametric ? 0 : (modelBounds ? modelBounds.min[1] : 0);
+    const surfaceY = minY + clean.height;
+    const hw = previewW / 2;
+    const hd = previewD / 2;
+    const outline: [number, number, number][] = [
+      [-hw, 0, -hd],
+      [hw, 0, -hd],
+      [hw, 0, hd],
+      [-hw, 0, hd],
+      [-hw, 0, -hd],
+    ];
+    return { previewW, previewD, centerX, centerZ, surfaceY, outline };
+  }, [clean, modelBounds, isParametric, parametricDimensions]);
+
+  if (!placement) return null;
+
+  return (
+    <group position={[placement.centerX, placement.surfaceY, placement.centerZ]}>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} renderOrder={960}>
+        <planeGeometry args={[placement.previewW, placement.previewD]} />
+        <meshBasicMaterial
+          color="#10b981"
+          transparent
+          opacity={0.38}
+          depthWrite={false}
+          side={THREE.DoubleSide}
+        />
+      </mesh>
+      <Line
+        points={placement.outline}
+        position={[0, 0.001, 0]}
+        color="#059669"
+        lineWidth={2.5}
+        depthTest={false}
+        renderOrder={996}
+      />
+    </group>
+  );
+}
+
 function CameraAutoFramer({
   modelBounds,
   frameKey,
@@ -737,6 +800,7 @@ export default function ObjectPreview({
   selectedVariants,
   parametricPreview,
   cutoutPreview,
+  countertopSurfacePreview,
   onMeasuredDimensionsChange,
 }: {
   uri: string | null;
@@ -755,6 +819,7 @@ export default function ObjectPreview({
     values?: Record<string, number>;
   } | null;
   cutoutPreview?: CutoutPreviewConfig | null;
+  countertopSurfacePreview?: CountertopSurfaceSpec | null;
   onMeasuredDimensionsChange?: (dimensions: [number, number, number] | null) => void;
 }) {
   const [showScaleRef, setShowScaleRef] = useState(true);
@@ -1248,6 +1313,14 @@ export default function ObjectPreview({
           />
           {cutoutPreview && !isParametric && (
             <CutoutGuideVolume3D config={cutoutPreview} modelBounds={modelBounds} />
+          )}
+          {countertopSurfacePreview && (
+            <CountertopSurfaceGuide3D
+              spec={countertopSurfacePreview}
+              modelBounds={modelBounds}
+              isParametric={isParametric}
+              parametricDimensions={evaluatedParametric?.dimensionsMeters ?? null}
+            />
           )}
           {showScaleRef && (
             <ScaleReferenceSilhouette modelBounds={modelBounds} />

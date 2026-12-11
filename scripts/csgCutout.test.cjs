@@ -66,6 +66,18 @@ const exprEngine = loadTypeScript('services/parametricExpression.ts');
 const parametricModel = loadTypeScript('services/parametricModel.ts', {
   './parametricExpression': exprEngine,
 });
+const parametricGeometry = loadTypeScript('services/parametricGeometry.ts', {
+  three: THREE,
+  './glbParts': glbParts,
+});
+const measurements = loadTypeScript('services/measurements.ts', {
+  './parametricModel': parametricModel,
+});
+const elevationModel = loadTypeScript('components/DesignScreen/Measurements/elevationModel.ts', {
+  three: THREE,
+  '../../../services/measurements': measurements,
+  '../../../services/csgCutout': csgCutout,
+});
 
 function createCounterFixture({
   id = 'sink-1',
@@ -252,7 +264,7 @@ test('graceful fallback on invalid/non-manifold sub-mesh preserves uncut geometr
   csgCutout.disposeMeshCsgCache(cache, true);
 });
 
-test('cutting plan keeps structural cabinet boards at full dimensions while excluding non-board countertop surfaces', () => {
+test('cutting plan keeps structural cabinet boards at full dimensions and includes countertop/marble parts', () => {
   const evaluatedBoards = [
     {
       id: 'side_left',
@@ -326,8 +338,135 @@ test('cutting plan keeps structural cabinet boards at full dimensions while excl
     [{ object: { id: 'mod-1', name: 'Bajo Mesada 80' }, result: budgetResult }],
     materials
   );
-  assert.equal(demands.length, 1);
-  assert.equal(demands[0].material.id, 'mat-melamine');
-  assert.equal(demands[0].pieces.length, 2);
-  assert.ok(demands[0].pieces.some((p) => p.name === 'Divisor Central' && p.widthMm === 720 && p.heightMm === 560));
+  assert.equal(demands.length, 2);
+  const melamineDemand = demands.find((d) => d.material.id === 'mat-melamine');
+  const graniteDemand = demands.find((d) => d.material.id === 'mat-granite');
+  assert.ok(melamineDemand);
+  assert.ok(graniteDemand);
+  assert.equal(melamineDemand.pieces.length, 2);
+  assert.ok(melamineDemand.pieces.some((p) => p.name === 'Divisor Central' && p.widthMm === 720 && p.heightMm === 560));
+  assert.equal(graniteDemand.pieces.length, 1);
+  assert.ok(graniteDemand.pieces.some((p) => p.name === 'Mesada Granito' && p.widthMm === 800 && p.heightMm === 600));
+});
+
+test('parametric cabinet built via evaluateParametricModel + buildParametricSceneGroup is cut by countertop sink fixture', () => {
+  const def = parametricModel.createDefaultParametricDefinition();
+  const origin = [-2.0, 0, 0];
+  const cabinetPos = [0.5, 0, 0];
+
+  const evaluated = parametricModel.evaluateParametricModel(def, {
+    width: 800,
+    height: 850,
+    depth: 600,
+    thickness: 18,
+  });
+  const built = parametricGeometry.buildParametricSceneGroup(evaluated);
+
+  const outerGroup = new THREE.Group();
+  outerGroup.position.set(origin[0] + cabinetPos[0], origin[1] + cabinetPos[1], origin[2] + cabinetPos[2]);
+  const hostGroup = new THREE.Group();
+  outerGroup.add(hostGroup);
+  hostGroup.add(built.group);
+
+  const topBoardMesh = built.group.children.find((c) => c.userData?.boardId === 'top_board');
+  assert.ok(topBoardMesh instanceof THREE.Mesh);
+  const originalTopGeo = topBoardMesh.geometry;
+  assert.ok(originalTopGeo.boundingBox && !originalTopGeo.boundingBox.isEmpty());
+
+  const sink = createCounterFixture({
+    id: 'sink-param',
+    position: [0.6, 0.85, 0.05],
+    dimensions: [0.6, 0.18, 0.5],
+    mountType: 'top-mount',
+    cutout: { shape: 'rect', width: 0.5, depth: 0.4, height: 0.2 },
+  });
+  const cutters = csgCutout.extractWorldFixtureCutters([sink], origin);
+
+  const cache = new Map();
+  const stats = csgCutout.applyWorldCutoutsToObject(built.group, cutters, cache, '1');
+  assert.equal(stats.fallbackMeshes, 0);
+  assert.ok(stats.intersectingMeshes >= 1);
+  assert.ok(stats.cutMeshes >= 1);
+  assert.notEqual(topBoardMesh.geometry, originalTopGeo);
+
+  assert.equal(raycastVerticalHitCount(topBoardMesh, -1.1, 0.3), 0);
+  assert.ok(raycastVerticalHitCount(topBoardMesh, -1.45, 0.3) > 0);
+
+  csgCutout.disposeMeshCsgCache(cache, true);
+  hostGroup.remove(built.group);
+  built.disposeGeometries();
+
+  const evaluatedResized = parametricModel.evaluateParametricModel(def, {
+    width: 1000,
+    height: 850,
+    depth: 600,
+    thickness: 18,
+  });
+  const builtResized = parametricGeometry.buildParametricSceneGroup(evaluatedResized);
+  hostGroup.add(builtResized.group);
+
+  const resizedTopMesh = builtResized.group.children.find((c) => c.userData?.boardId === 'top_board');
+  assert.ok(resizedTopMesh instanceof THREE.Mesh);
+  const resizedOriginalGeo = resizedTopMesh.geometry;
+
+  const resizedStats = csgCutout.applyWorldCutoutsToObject(builtResized.group, cutters, cache, '2');
+  assert.equal(resizedStats.fallbackMeshes, 0);
+  assert.ok(resizedStats.cutMeshes >= 1);
+  assert.notEqual(resizedTopMesh.geometry, resizedOriginalGeo);
+  assert.equal(raycastVerticalHitCount(resizedTopMesh, -1.1, 0.3), 0);
+  assert.ok(raycastVerticalHitCount(resizedTopMesh, -1.45, 0.3) > 0);
+
+  const elevationCutters = csgCutout.extractWorldFixtureCutters([sink]);
+  const paramElev = elevationModel.createParametricElevationModel(
+    builtResized.group,
+    {
+      id: 'mod-param',
+      position: cabinetPos,
+      rotation: 0,
+      dimensions: evaluatedResized.dimensionsMeters,
+      objectProperties: { movingBehaviour: 'counter' },
+    },
+    measurements.WallView.Front,
+    [],
+    [],
+    elevationCutters
+  );
+  const elevTopMesh = [];
+  paramElev.scene.traverse((child) => {
+    if (child instanceof THREE.Mesh && child.userData?.boardId === 'top_board') {
+      elevTopMesh.push(child);
+    }
+  });
+  assert.equal(elevTopMesh.length, 1);
+  assert.notEqual(elevTopMesh[0].geometry, resizedTopMesh.geometry);
+
+  const glbStub = new THREE.Group();
+  glbStub.add(new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.85, 0.6), new THREE.MeshBasicMaterial()));
+  const glbWithParamExtraElev = elevationModel.createElevationModel(
+    glbStub,
+    {
+      id: 'mod-glb-extra',
+      position: cabinetPos,
+      rotation: 0,
+      dimensions: evaluatedResized.dimensionsMeters,
+      objectProperties: { movingBehaviour: 'counter' },
+    },
+    measurements.WallView.Front,
+    [],
+    [builtResized.group],
+    elevationCutters
+  );
+  const extraElevTop = [];
+  glbWithParamExtraElev.scene.traverse((child) => {
+    if (child instanceof THREE.Mesh && child.userData?.boardId === 'top_board') {
+      extraElevTop.push(child);
+    }
+  });
+  assert.equal(extraElevTop.length, 1);
+  assert.notEqual(extraElevTop[0].geometry, resizedTopMesh.geometry);
+
+  glbWithParamExtraElev.dispose();
+  paramElev.dispose();
+  csgCutout.disposeMeshCsgCache(cache, true);
+  builtResized.disposeGeometries();
 });

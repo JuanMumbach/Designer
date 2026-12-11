@@ -5,6 +5,7 @@ import {
   addObjectShortcut,
   cloneObject,
   CountertopCutoutSpec,
+  CountertopSurfaceSpec,
   fetchPublicObjectModels,
   MovingBehaviour,
   removeObjectShortcut,
@@ -14,9 +15,12 @@ import {
 } from './api';
 import {
   normalizeMountType,
+  parseCountertopSurfaceSegment,
   parseCutoutSegment,
   parsePartListSegment,
+  sanitizeCountertopSurfaceSpec,
   sanitizeCutoutSpec,
+  serializeCountertopSurfaceSegment,
   serializeCutoutSegment,
   serializePartListSegment,
 } from './countertopSurfaces';
@@ -111,6 +115,15 @@ export function parseObjectProperties(raw: unknown): ObjectProperties | undefine
         : rawCutout && typeof rawCutout === 'object' && typeof sanitizeCutoutSpec === 'function'
           ? sanitizeCutoutSpec(rawCutout as Partial<CountertopCutoutSpec>)
           : undefined;
+    const rawCountertopSurface = obj.countertopSurface ?? obj['countertop-surface'];
+    const countertopSurface =
+      typeof rawCountertopSurface === 'string' && typeof parseCountertopSurfaceSegment === 'function'
+        ? parseCountertopSurfaceSegment(rawCountertopSurface)
+        : rawCountertopSurface &&
+            typeof rawCountertopSurface === 'object' &&
+            typeof sanitizeCountertopSurfaceSpec === 'function'
+          ? sanitizeCountertopSurfaceSpec(rawCountertopSurface as Partial<CountertopSurfaceSpec>)
+          : undefined;
 
     if (
       geometryType ||
@@ -120,6 +133,7 @@ export function parseObjectProperties(raw: unknown): ObjectProperties | undefine
       defVars ||
       countertopParts ||
       excludedCountertopParts ||
+      countertopSurface ||
       mountType ||
       cutout
     ) {
@@ -131,6 +145,7 @@ export function parseObjectProperties(raw: unknown): ObjectProperties | undefine
       if (defVars) result.defaultVariants = defVars;
       if (countertopParts) result.countertopParts = countertopParts;
       if (excludedCountertopParts) result.excludedCountertopParts = excludedCountertopParts;
+      if (countertopSurface) result.countertopSurface = countertopSurface;
       if (mountType) result.mountType = mountType;
       if (cutout) result.cutout = cutout;
       return result;
@@ -174,6 +189,12 @@ export function parseObjectProperties(raw: unknown): ObjectProperties | undefine
     } else if (key === 'cutout') {
       const parsedCutout = typeof parseCutoutSegment === 'function' ? parseCutoutSegment(value) : undefined;
       if (parsedCutout) result.cutout = parsedCutout;
+    } else if (key === 'countertop-surface' || key === 'countertopsurface') {
+      const parsedSurface =
+        typeof parseCountertopSurfaceSegment === 'function'
+          ? parseCountertopSurfaceSegment(value)
+          : undefined;
+      if (parsedSurface) result.countertopSurface = parsedSurface;
     }
   }
   return Object.keys(result).length > 0 ? result : undefined;
@@ -208,6 +229,10 @@ export function serializeObjectProperties(
   if (props.cutout) {
     const cutoutSeg = serializeCutoutSegment(props.cutout);
     if (cutoutSeg) segments.push(cutoutSeg);
+  }
+  if (props.countertopSurface) {
+    const surfaceSeg = serializeCountertopSurfaceSegment(props.countertopSurface);
+    if (surfaceSeg) segments.push(surfaceSeg);
   }
   if (props.countertopParts && props.countertopParts.length > 0) {
     const seg = serializePartListSegment('countertop-parts', props.countertopParts);
