@@ -148,6 +148,7 @@ function SceneContent({
   globalMaterials,
   globalMaterialsRaw,
   materialDataById,
+  failedMaterialIds,
   slotTypesByModel,
   materialTypes,
   materials,
@@ -177,6 +178,7 @@ function SceneContent({
   globalMaterials?: Record<string, AppliedMaterial>,
   globalMaterialsRaw?: GlobalMaterials,
   materialDataById?: Record<string, AppliedMaterial>,
+  failedMaterialIds?: Set<string>,
   slotTypesByModel?: Record<string, ObjectMaterialType[]>,
   materialTypes?: MaterialType[],
   materials?: MaterialMeta[],
@@ -225,6 +227,7 @@ function SceneContent({
         globalMaterials={globalMaterials}
         globalMaterialsRaw={globalMaterialsRaw}
         materialDataById={materialDataById}
+        failedMaterialIds={failedMaterialIds}
         slotTypesByModel={slotTypesByModel}
         materialTypes={materialTypes}
         materials={materials}
@@ -260,6 +263,7 @@ export default function Design3dView({
   globalMaterials,
   globalMaterialsRaw,
   materialDataById,
+  failedMaterialIds,
   slotTypesByModel,
   materialTypes,
   materials,
@@ -287,6 +291,7 @@ export default function Design3dView({
   globalMaterials?: Record<string, AppliedMaterial>,
   globalMaterialsRaw?: GlobalMaterials,
   materialDataById?: Record<string, AppliedMaterial>,
+  failedMaterialIds?: Set<string>,
   slotTypesByModel?: Record<string, ObjectMaterialType[]>,
   materialTypes?: MaterialType[],
   materials?: MaterialMeta[],
@@ -356,6 +361,7 @@ export default function Design3dView({
         globalMaterials={globalMaterials}
         globalMaterialsRaw={globalMaterialsRaw}
         materialDataById={materialDataById}
+        failedMaterialIds={failedMaterialIds}
         slotTypesByModel={slotTypesByModel}
         materialTypes={materialTypes}
         materials={materials}

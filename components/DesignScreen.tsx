@@ -27,14 +27,21 @@ import {
 } from "../services/thumbnailCapture";
 import { parseObjectProperties, useObjectTemplates } from "../services/useFurnitureModels";
 import { useMaterials } from "../services/useMaterials";
-import { AppliedMaterial, createDesignObject, duplicateDesignObject, DesignObject, getInitialPosition, GlobalMaterials, MaterialOverrides, resolveGlobalMaterials } from "./DesignScreen/3dView/DesignObjects";
+import { AppliedMaterial, duplicateDesignObject, DesignObject, GlobalMaterials, MaterialOverrides, resolveGlobalMaterials } from "./DesignScreen/3dView/DesignObjects";
 import { Room3dProps } from "./DesignScreen/3dView/Room3d";
 import { ActiveMeasurementEdit, MeasurementSide } from "./DesignScreen/3dViewOverlay/EditMeasurementModal";
 import { emptyBudgetSettings, ModelBudgetEntry } from '../services/budget';
 import { MaterialPart } from '../services/materialParts';
 import { getModelUnitScale, resolveModelUnit } from '../services/modelUnits';
 import { evaluateParametricModel, resolveGeometryType, resolveParametricValues } from '../services/parametricModel';
-import { loadParametricModelFromUri } from '../services/parametricLoader';
+import { getCachedParametricDefinition, loadParametricModelFromUri } from '../services/parametricLoader';
+import { buildCatalogIndex } from '../services/aiPatch/catalogIndex';
+import { copyTextToClipboard, exportJsonFile } from '../services/aiPatch/clipboardExport';
+import { buildCompactProjectContext } from '../services/aiPatch/contextExport';
+import { applyProjectPatch, cloneProjectPatchState, ProjectPatchState } from '../services/aiPatch/patchExecutor';
+import { AiProjectPatchEnvelope } from '../services/aiPatch/schema';
+import AiPreviewBar from './DesignScreen/3dViewOverlay/AiPreviewBar';
+import ApplyAiPatchModal from './DesignScreen/3dViewOverlay/ApplyAiPatchModal';
 import {
   getActiveReplaceVariant,
   getHandleGroupVariantMap,
@@ -176,6 +183,7 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
     setDesignSnapshot({ room: room3d, objects: designObjects, globalMaterials, defaultHandleType });
   }, [room3d, designObjects, globalMaterials, defaultHandleType, setDesignSnapshot]);
   const [materialDataById, setMaterialDataById] = useState<Record<string, AppliedMaterial>>({});
+  const [failedMaterialIds, setFailedMaterialIds] = useState<Set<string>>(() => new Set());
   const materialDataByIdRef = useRef(materialDataById);
   materialDataByIdRef.current = materialDataById;
   const [magnetEnabled, _setMagnetEnabled] = useState<boolean>(true);
@@ -217,12 +225,16 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
 
   const [isExporting, setIsExporting] = useState(false);
   const [isExportingDae, setIsExportingDae] = useState(false);
+  const [isAiPatchModalVisible, setIsAiPatchModalVisible] = useState(false);
+  const [aiPreviewSession, setAiPreviewSession] = useState<{
+    summary: string;
+    rollback: ProjectPatchState;
+  } | null>(null);
   const [isProjectLoading, setIsProjectLoading] = useState(false);
   const [slotTypesByModel, setSlotTypesByModel] = useState<Record<string, ObjectMaterialType[]>>({});
   const [materialTypes, setMaterialTypes] = useState<MaterialType[]>([]);
   const projectLoadedRef = useRef(false);
   const loadedProjectIdRef = useRef<string | null>(null);
-  const defaultSceneInitializedRef = useRef(false);
   const projectLoadGenerationRef = useRef(0);
   const lastSavedFingerprintRef = useRef<string | null>(null);
   const pendingBaselineCaptureRef = useRef(false);
@@ -246,7 +258,9 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
     setSavedViews([]);
     setGlobalMaterials({});
     setDefaultHandleType(null);
+    setRoom3d(initialRoom3d);
     setDesignObjects([]);
+    setMovingObject(undefined);
     setProject(null);
     lastSavedFingerprintRef.current = null;
     pendingBaselineCaptureRef.current = false;
@@ -254,7 +268,6 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
     projectLoadGenerationRef.current += 1;
     setIsProjectLoading(false);
     projectLoadedRef.current = false;
-    defaultSceneInitializedRef.current = false;
   }, [projectId, setBudgetSettings, setSavedViews, setProject, setProjectName, setDefaultHandleType, setCloudSaveStatus]);
 
   const captureApi = useMemo<ThumbnailCaptureApi>(
@@ -272,6 +285,194 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
       setIsExporting(false);
     }
   };
+
+  const catalogSnapshotRef = useRef<import('../services/offline/types').CatalogSnapshot | null>(null);
+  useEffect(() => {
+    void localStore
+      .getCatalogSnapshot(selectedWorkspaceId ?? null, backendUserId ?? '')
+      .then((snap) => {
+        catalogSnapshotRef.current = snap;
+      })
+      .catch(() => {});
+  }, [selectedWorkspaceId, backendUserId, objectTemplates, materials]);
+
+  const handleExportCatalogIndex = useCallback(() => {
+    const runExport = async (snapshot: import('../services/offline/types').CatalogSnapshot) => {
+      const cachedParametricDefs = new Map<string, import('../services/parametricModel').ParametricModelDefinition>();
+      const cachedVariantParametricDefs = new Map<string, import('../services/parametricModel').ParametricModelDefinition>();
+      for (const v of snapshot.objectVersions) {
+        if (v.fileURL) {
+          const parsedProps = parseObjectProperties(v.objectProperties);
+          if (resolveGeometryType(parsedProps, v.fileURL) === 'parametric') {
+            let def = getCachedParametricDefinition(v.fileURL);
+            if (!def) {
+              try {
+                def = await loadParametricModelFromUri(v.fileURL);
+              } catch {
+              }
+            }
+            if (def) {
+              cachedParametricDefs.set(`${v.objectId}:${v.version}`, def);
+            }
+          }
+        }
+        for (const variant of v.variants ?? []) {
+          if (!variant.fileURL || !isVariantParametric(variant)) continue;
+          if (cachedVariantParametricDefs.has(variant.id)) continue;
+          let variantDef = getCachedParametricDefinition(variant.fileURL);
+          if (!variantDef) {
+            try {
+              variantDef = await loadParametricModelFromUri(variant.fileURL);
+            } catch {
+            }
+          }
+          if (variantDef) {
+            cachedVariantParametricDefs.set(variant.id, variantDef);
+          }
+        }
+      }
+      const doc = buildCatalogIndex(snapshot, {
+        workspaceId: selectedWorkspaceId ?? null,
+        cachedParametricDefs,
+        cachedVariantParametricDefs,
+      });
+      await exportJsonFile(doc, 'catalog-index.json');
+      if (Platform.OS !== 'web') {
+        const note = doc.stats.parametricModelsSkippedDefs > 0
+          ? ` (${doc.stats.parametricModelsSkippedDefs} uncached parametric model definitions skipped)`
+          : '';
+        const msg = `Exported catalog-index.json with ${doc.stats.modelCount} models and ${doc.stats.materialCount} materials.${note}`;
+        Alert.alert('Catalog Exported', msg);
+      }
+    };
+
+    try {
+      if (catalogSnapshotRef.current) {
+        void runExport(catalogSnapshotRef.current);
+        return;
+      }
+      void localStore
+        .getCatalogSnapshot(selectedWorkspaceId ?? null, backendUserId ?? '')
+        .then((snapshot) => {
+          catalogSnapshotRef.current = snapshot;
+          return runExport(snapshot);
+        })
+        .catch((err) => {
+          console.error('Failed to export catalog-index.json:', err);
+          const msg = 'Could not export catalog-index.json.';
+          if (Platform.OS === 'web') {
+            window.alert(msg);
+          } else {
+            Alert.alert('Export failed', msg);
+          }
+        });
+    } catch (err) {
+      console.error('Failed to export catalog-index.json:', err);
+      const msg = 'Could not export catalog-index.json.';
+      if (Platform.OS === 'web') {
+        window.alert(msg);
+      } else {
+        Alert.alert('Export failed', msg);
+      }
+    }
+  }, [selectedWorkspaceId, backendUserId]);
+
+  const handleCopyProjectForAi = useCallback(async () => {
+    const context = buildCompactProjectContext({
+      projectId: project?.id ?? null,
+      projectName: projectName || project?.name || 'Project',
+      room: room3d,
+      objects: designObjects,
+      globalMaterials,
+      defaultHandleType,
+    });
+    const ok = await copyTextToClipboard(JSON.stringify(context, null, 2));
+    const msg = ok
+      ? 'Compact project JSON copied to clipboard.'
+      : 'Failed to copy project JSON to clipboard.';
+    if (Platform.OS === 'web') {
+      window.alert(msg);
+    } else {
+      Alert.alert(ok ? 'Copied for AI' : 'Error', msg);
+    }
+  }, [project, projectName, room3d, designObjects, globalMaterials, defaultHandleType]);
+
+  const handleApplyAiPatchPreview = useCallback(async (patch: AiProjectPatchEnvelope) => {
+    const currentState: ProjectPatchState = {
+      room: room3d,
+      objects: designObjects,
+      globalMaterials,
+      defaultHandleType,
+    };
+    const cachedDefs = new Map<string, import('../services/parametricModel').ParametricModelDefinition>();
+    const cachedVariantDefs = new Map<string, import('../services/parametricModel').ParametricModelDefinition>();
+    for (const tpl of objectTemplates) {
+      if (tpl.modelUrl && resolveGeometryType(tpl.objectProperties, tpl.modelUrl) === 'parametric') {
+        let def = getCachedParametricDefinition(tpl.modelUrl);
+        if (!def) {
+          try {
+            def = await loadParametricModelFromUri(tpl.modelUrl);
+          } catch {
+          }
+        }
+        if (def) {
+          cachedDefs.set(`${tpl.id}:${tpl.version}`, def);
+        }
+      }
+      for (const variant of tpl.variants ?? []) {
+        if (!variant.fileURL || cachedVariantDefs.has(variant.id)) continue;
+        if (resolveGeometryType(variant.variantProperties, variant.fileURL) !== 'parametric') continue;
+        let vDef = getCachedParametricDefinition(variant.fileURL);
+        if (!vDef) {
+          try {
+            vDef = await loadParametricModelFromUri(variant.fileURL);
+          } catch {
+          }
+        }
+        if (vDef) {
+          cachedVariantDefs.set(variant.id, vDef);
+        }
+      }
+    }
+    try {
+      const result = applyProjectPatch(currentState, patch, {
+        objectTemplates,
+        parametricDefinitions: cachedDefs,
+        variantParametricDefinitions: cachedVariantDefs,
+        slotTypesByModel,
+        materialTypes,
+        materials,
+      });
+      setAiPreviewSession((prev) => ({
+        summary: patch.summary,
+        rollback: prev ? prev.rollback : cloneProjectPatchState(currentState),
+      }));
+      setRoom3d(result.nextState.room);
+      setDesignObjects(result.nextState.objects);
+      setGlobalMaterials(result.nextState.globalMaterials);
+      setDefaultHandleType(result.nextState.defaultHandleType);
+      setMovingObject(undefined);
+      setIsAiPatchModalVisible(false);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to apply AI patch.';
+      if (Platform.OS === 'web') {
+        window.alert(msg);
+      } else {
+        Alert.alert('AI Patch Error', msg);
+      }
+    }
+  }, [room3d, designObjects, globalMaterials, defaultHandleType, objectTemplates, slotTypesByModel, materialTypes, materials, setDefaultHandleType]);
+
+  const handleDiscardAiPreview = useCallback(() => {
+    if (!aiPreviewSession) return;
+    const { rollback } = aiPreviewSession;
+    setRoom3d(rollback.room);
+    setDesignObjects(rollback.objects);
+    setGlobalMaterials(rollback.globalMaterials);
+    setDefaultHandleType(rollback.defaultHandleType);
+    setMovingObject(undefined);
+    setAiPreviewSession(null);
+  }, [aiPreviewSession, setDefaultHandleType]);
 
   const handleExportDae = async () => {
     setIsExportingDae(true);
@@ -580,36 +781,50 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
     let cancelled = false;
     if (referencedMaterialIds.length === 0) {
       setMaterialDataById({});
+      setFailedMaterialIds((prev) => (prev.size === 0 ? prev : new Set()));
       return;
     }
 
     (async () => {
       const resolved: Record<string, AppliedMaterial> = {};
-      for (const materialId of referencedMaterialIds) {
-        if (cancelled) return;
-        const meta = materials.find(m => m.id === materialId);
-        if (!meta) continue;
-        const cached = materialDataByIdRef.current[materialId];
-        if (cached && cached.version === meta.lastVersion) {
-          resolved[materialId] = cached;
-          continue;
+      const failed = new Set<string>();
+      await Promise.all(
+        referencedMaterialIds.map(async (materialId) => {
+          const meta = materials.find(m => m.id === materialId);
+          if (!meta) {
+            failed.add(materialId);
+            return;
+          }
+          const cached = materialDataByIdRef.current[materialId];
+          if (cached && cached.version === meta.lastVersion) {
+            resolved[materialId] = cached;
+            return;
+          }
+          try {
+            const data = await getMaterialVersionOfflineFirst(materialId, meta.lastVersion);
+            const resolvedTextureUri = await assetStore
+              .resolveAssetUri(data.fileURL)
+              .catch(() => data.fileURL);
+            resolved[materialId] = {
+              fileURL: resolvedTextureUri,
+              scaleU: data.scaleU,
+              scaleV: data.scaleV,
+              version: meta.lastVersion,
+            };
+          } catch (err) {
+            console.warn(`Could not resolve material ${materialId}:`, err);
+            failed.add(materialId);
+          }
+        })
+      );
+      if (cancelled) return;
+      setMaterialDataById(resolved);
+      setFailedMaterialIds((prev) => {
+        if (prev.size === failed.size && [...prev].every((id) => failed.has(id))) {
+          return prev;
         }
-        try {
-          const data = await getMaterialVersionOfflineFirst(materialId, meta.lastVersion);
-          const resolvedTextureUri = await assetStore
-            .resolveAssetUri(data.fileURL)
-            .catch(() => data.fileURL);
-          resolved[materialId] = {
-            fileURL: resolvedTextureUri,
-            scaleU: data.scaleU,
-            scaleV: data.scaleV,
-            version: meta.lastVersion,
-          };
-        } catch (err) {
-          console.warn(`Could not resolve material ${materialId}:`, err);
-        }
-      }
-      if (!cancelled) setMaterialDataById(resolved);
+        return failed;
+      });
     })();
 
     return () => {
@@ -619,6 +834,12 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
 
   const handleMaterialDataResolved = useCallback((id: string, applied: AppliedMaterial) => {
     setMaterialDataById((prev) => ({ ...prev, [id]: applied }));
+    setFailedMaterialIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const next = new Set(prev);
+      next.delete(id);
+      return next;
+    });
   }, []);
 
   const resolvedGlobalMaterials = useMemo(() => {
@@ -674,25 +895,32 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
     if (modelKeys.length === 0) return;
     let cancelled = false;
     (async () => {
-      for (const key of modelKeys) {
-        if (cancelled) return;
-        const colonIndex = key.indexOf(':');
-        const modelId = key.substring(0, colonIndex);
-        const version = Number(key.substring(colonIndex + 1));
-        try {
-          const rows = await getModelMaterialTypesOfflineFirst(modelId, version);
-          if (cancelled) return;
-          setSlotTypesByModel(prev => {
-            if (prev[key] && prev[key].length === rows.length) return prev;
-            return { ...prev, [key]: rows };
-          });
-        } catch (err) {
-          console.warn(`Could not fetch material types for ${key}:`, err);
-          if (!cancelled) {
-            setSlotTypesByModel(prev => (prev[key] ? prev : { ...prev, [key]: [] }));
+      const results = await Promise.all(
+        modelKeys.map(async (key) => {
+          const colonIndex = key.indexOf(':');
+          const modelId = key.substring(0, colonIndex);
+          const version = Number(key.substring(colonIndex + 1));
+          try {
+            const rows = await getModelMaterialTypesOfflineFirst(modelId, version);
+            return { key, rows, ok: true };
+          } catch (err) {
+            console.warn(`Could not fetch material types for ${key}:`, err);
+            return { key, rows: [] as ObjectMaterialType[], ok: false };
           }
+        })
+      );
+      if (cancelled) return;
+      setSlotTypesByModel((prev) => {
+        let next: Record<string, ObjectMaterialType[]> | null = null;
+        for (const { key, rows, ok } of results) {
+          const existing = prev[key];
+          if (!ok && existing) continue;
+          if (existing && JSON.stringify(existing) === JSON.stringify(rows)) continue;
+          if (!next) next = { ...prev };
+          next[key] = rows;
         }
-      }
+        return next ?? prev;
+      });
     })();
     return () => {
       cancelled = true;
@@ -700,45 +928,12 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
   }, [modelKeys]);
 
   useEffect(() => {
-    if (projectLoadedRef.current) return;
+    if (projectId || projectLoadedRef.current) return;
     if (Object.keys(globalMaterials).length > 0) return;
-    if (materials.length === 0 || designObjects.length === 0) return;
+    if (materials.length === 0) return;
     const defaults = collectDefaultGlobalMaterials(designMaterialsConfig.designMaterialSlots, materials, materialTypes);
     if (Object.keys(defaults).length > 0) setGlobalMaterials(defaults);
-  }, [materials, designObjects, globalMaterials, materialTypes]);
-
-  useEffect(() => {
-    if (projectId) return;
-    if (objectTemplates.length === 0) return;
-    if (defaultSceneInitializedRef.current || projectLoadedRef.current) return;
-    defaultSceneInitializedRef.current = true;
-
-    const defaults: DesignObject[] = [];
-
-    const counterModels = objectTemplates.filter(m => m.objectProperties?.movingBehaviour === 'counter');
-    const cupboardModels = objectTemplates.filter(m => m.objectProperties?.movingBehaviour === 'cupboard');
-
-    if (counterModels.length > 0) {
-      const counter = counterModels[1];
-      defaults.push(createDesignObject(counter, [0, 0, 0]));
-      defaults.push(createDesignObject(counter, [1.2, 0, 0]));
-      defaults.push(createDesignObject(counter, [1.8, 0, 0]));
-      defaults.push(createDesignObject(counter, [2.4, 0, 0]));
-      defaults.push(createDesignObject(counterModels[0], [3, 0, 0]));
-    }
-
-    if (cupboardModels.length > 0) {
-      const cupboard = cupboardModels[0];
-      const cupboard2 = cupboardModels.length > 1 ? cupboardModels[1] : cupboardModels[0];
-      const cupboardY = getInitialPosition(cupboard)[1];
-      defaults.push(createDesignObject(cupboard, [0, cupboardY, 0]));
-      defaults.push(createDesignObject(cupboard2, [1.2, cupboardY, 0]));
-      defaults.push(createDesignObject(cupboard, [1.8, cupboardY, 0]));
-      defaults.push(createDesignObject(cupboard2, [2.4, cupboardY, 0]));
-    }
-
-    setDesignObjects(defaults);
-  }, [objectTemplates, projectId]);
+  }, [projectId, materials, globalMaterials, materialTypes]);
 
   const loadProjectById = useCallback(async (id: string) => {
     const generation = ++projectLoadGenerationRef.current;
@@ -1119,6 +1314,7 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
         globalMaterials={resolvedGlobalMaterials}
         globalMaterialsRaw={globalMaterials}
         materialDataById={materialDataById}
+        failedMaterialIds={failedMaterialIds}
         slotTypesByModel={slotTypesByModel}
         materialTypes={materialTypes}
         materials={materials}
@@ -1165,6 +1361,9 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
         onExport3d={handleExport3d}
         onExportDae={handleExportDae}
         onSaveProjectCloud={handleSaveProjectCloud}
+        onExportCatalogIndex={handleExportCatalogIndex}
+        onCopyProjectForAi={handleCopyProjectForAi}
+        onOpenApplyAiPatch={() => setIsAiPatchModalVisible(true)}
         isExporting={isExporting}
         isExportingDae={isExportingDae}
         wallContextMenu={wallContextMenu}
@@ -1177,6 +1376,26 @@ export default function DesignScreen({ projectId }: { projectId?: string }) {
         captureApi={captureApi}
         projectName={projectName || project?.name || 'Project'}
         onFramingModeChange={setIsFraming}
+      />
+
+      {aiPreviewSession && (
+        <AiPreviewBar
+          summary={aiPreviewSession.summary}
+          onSave={() => {
+            setAiPreviewSession(null);
+            void handleSaveProjectCloud();
+          }}
+          onDiscard={handleDiscardAiPreview}
+        />
+      )}
+
+      <ApplyAiPatchModal
+        visible={isAiPatchModalVisible}
+        objects={designObjects}
+        objectTemplates={objectTemplates}
+        materials={materials}
+        onApplyPreview={handleApplyAiPatchPreview}
+        onClose={() => setIsAiPatchModalVisible(false)}
       />
 
       {isProjectLoading && (

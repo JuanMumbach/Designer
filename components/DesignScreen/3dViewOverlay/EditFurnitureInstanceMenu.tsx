@@ -49,6 +49,7 @@ export default function EditFurnitureInstanceMenu({
   onClose,
   materials,
   materialCategories,
+  materialTypes,
   globalMaterials,
   designSlots,
   slotTypesByModel,
@@ -374,13 +375,19 @@ export default function EditFurnitureInstanceMenu({
   const slotTypeRows: ObjectMaterialType[] = slotTypesByModel[`${object.modelId}:${object.version}`] ?? [];
 
   const slotList: MaterialSlotInfo[] = (() => {
-    if (slotTypeRows.length > 0) {
-      return slotTypeRows.map(t => ({
+    const merged = new Map<number, MaterialSlotInfo>();
+    for (const t of slotTypeRows) {
+      merged.set(t.slot, {
         slot: t.slot,
         displayName: t.displayName || `Slot ${t.slot}`,
-      }));
+      });
     }
-    return object.slots ?? [];
+    for (const s of object.slots ?? []) {
+      if (!merged.has(s.slot)) {
+        merged.set(s.slot, s);
+      }
+    }
+    return Array.from(merged.values()).sort((a, b) => a.slot - b.slot);
   })();
 
   const stepCoord = (setter: React.Dispatch<React.SetStateAction<string>>, delta: number) => {
@@ -480,7 +487,11 @@ export default function EditFurnitureInstanceMenu({
 
   const getInheritedMaterialId = (slot: number, slotInfo: MaterialSlotInfo): { materialId: string; designKey?: string } | undefined => {
     const slotType = slotTypeRows.find(t => t.slot === slot);
-    const typeName = slotType?.materialTypeName || slotType?.materialTypeId || "";
+    const typeName =
+      slotType?.materialTypeName ||
+      (slotType?.materialTypeId ? materialTypes?.find(mt => mt.id === slotType.materialTypeId)?.name : undefined) ||
+      slotType?.materialTypeId ||
+      "";
     const designKey = typeName ? typeToDesignSlot[normalizeTypeName(typeName)] : undefined;
     if (designKey) {
       const gid = resolvedGlobals[designKey];

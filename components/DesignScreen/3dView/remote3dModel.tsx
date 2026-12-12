@@ -262,6 +262,16 @@ export function useDownload3dModel(remoteUrl: string, _assetName: string = 'asse
     return { localUri: assetUri, isLoading, error };
 }
 
+function findCaseInsensitive<T>(record: Record<string, T> | undefined, key: string): T | undefined {
+    if (!record || !key) return undefined;
+    if (key in record) return record[key];
+    const normalized = normalizeTypeName(key);
+    for (const [k, v] of Object.entries(record)) {
+        if (normalizeTypeName(k) === normalized) return v;
+    }
+    return undefined;
+}
+
 export function resolveSlotMaterial({
     slot,
     slotName,
@@ -272,6 +282,7 @@ export function resolveSlotMaterial({
     resolvedGlobalIds,
     materialDataById,
     objectSlotTypes,
+    materialTypes,
     typeToDesignSlot,
 }: {
     slot: number;
@@ -283,10 +294,15 @@ export function resolveSlotMaterial({
     resolvedGlobalIds: Record<string, string>;
     materialDataById?: Record<string, AppliedMaterial>;
     objectSlotTypes?: ObjectMaterialType[] | null;
+    materialTypes?: MaterialType[];
     typeToDesignSlot?: Record<string, string>;
 }): { targetMaterialId?: string; override?: AppliedMaterial } {
     const slotType = objectSlotTypes?.find(t => t.slot === slot);
-    const typeName = slotType?.materialTypeName || slotType?.materialTypeId || '';
+    const typeName =
+        slotType?.materialTypeName ||
+        (slotType?.materialTypeId ? materialTypes?.find(mt => mt.id === slotType.materialTypeId)?.name : undefined) ||
+        slotType?.materialTypeId ||
+        '';
     const designKey = typeName && typeToDesignSlot ? typeToDesignSlot[normalizeTypeName(typeName)] : undefined;
 
     let targetMaterialId: string | undefined;
@@ -297,8 +313,10 @@ export function resolveSlotMaterial({
     if (!targetMaterialId) {
         if (designKey && resolvedGlobalIds[designKey]) {
             targetMaterialId = resolvedGlobalIds[designKey];
-        } else if (resolvedGlobalIds[slotName]) {
-            targetMaterialId = resolvedGlobalIds[slotName];
+        } else {
+            targetMaterialId =
+                findCaseInsensitive(resolvedGlobalIds, slotName) ??
+                findCaseInsensitive(resolvedGlobalIds, typeName);
         }
     }
 
@@ -306,8 +324,10 @@ export function resolveSlotMaterial({
     if (!override && globalMaterials) {
         if (designKey && globalMaterials[designKey]) {
             override = globalMaterials[designKey];
-        } else if (globalMaterials[slotName]) {
-            override = globalMaterials[slotName];
+        } else {
+            override =
+                findCaseInsensitive(globalMaterials, slotName) ??
+                findCaseInsensitive(globalMaterials, typeName);
         }
     }
     if (!override && targetMaterialId && materialDataById?.[targetMaterialId]) {
@@ -330,6 +350,7 @@ function AdditiveVariantMesh({
     globalMaterialsRaw,
     materialDataById,
     objectSlotTypes,
+    hasSlotTypesMap,
     typeToDesignSlot,
     worldCutters,
     isCountertopFixture,
@@ -342,6 +363,7 @@ function AdditiveVariantMesh({
     materialTypes,
     materials,
     onVariantCountertopSurfaces,
+    onVariantSlotsDiscovered,
 }: {
     variant: ObjectVariant;
     modelScale?: number;
@@ -356,6 +378,7 @@ function AdditiveVariantMesh({
     globalMaterialsRaw?: GlobalMaterials;
     materialDataById?: Record<string, AppliedMaterial>;
     objectSlotTypes?: ObjectMaterialType[] | null;
+    hasSlotTypesMap?: boolean;
     typeToDesignSlot?: Record<string, string>;
     worldCutters: WorldFixtureCutter[];
     isCountertopFixture: boolean;
@@ -368,6 +391,7 @@ function AdditiveVariantMesh({
     materialTypes?: MaterialType[];
     materials?: MaterialMeta[];
     onVariantCountertopSurfaces?: (variantId: string, surfaces: LocalCountertopPartBounds[]) => void;
+    onVariantSlotsDiscovered?: (variantId: string, slots: MaterialSlotInfo[]) => void;
 }) {
     const isParametric = isVariantParametric(variant);
     const { localUri, isLoading, error } = useDownload3dModel(variant.fileURL, `${variant.id}:${hashString(variant.fileURL)}`);
@@ -383,6 +407,9 @@ function AdditiveVariantMesh({
     const [slotMaps, setSlotMaps] = useState<SlotIndexMaps | null>(null);
     const [slotMapsReady, setSlotMapsReady] = useState(false);
     const applyVersionRef = useRef(0);
+    const textureLoaderRef = useRef<THREE.TextureLoader | null>(null);
+    const onVariantSlotsDiscoveredRef = useRef(onVariantSlotsDiscovered);
+    onVariantSlotsDiscoveredRef.current = onVariantSlotsDiscovered;
 
     const handleGltfReady = useCallback((group: THREE.Group | null) => {
         disposeMeshCsgCache(csgCacheRef.current, true);
@@ -482,8 +509,17 @@ function AdditiveVariantMesh({
     useEffect(() => {
         return () => {
             onVariantCountertopSurfacesRef.current?.(variant.id, []);
+            onVariantSlotsDiscoveredRef.current?.(variant.id, []);
         };
     }, [variant.id]);
+
+    useEffect(() => {
+        if (!isParametric || !evaluatedParametric) {
+            onVariantSlotsDiscoveredRef.current?.(variant.id, []);
+            return;
+        }
+        onVariantSlotsDiscoveredRef.current?.(variant.id, evaluatedParametric.slots);
+    }, [isParametric, evaluatedParametric, variant.id]);
 
     useEffect(() => {
         if (!isParametric) {
@@ -549,6 +585,7 @@ function AdditiveVariantMesh({
     useEffect(() => {
         const group = groupRef.current;
         if (!group || !slotMapsReady) return;
+        if (hasSlotTypesMap && objectSlotTypes === undefined) return;
         applyVersionRef.current++;
         const currentVersion = applyVersionRef.current;
 
@@ -565,7 +602,8 @@ function AdditiveVariantMesh({
         }
 
         const resolvedGlobalIds = globalMaterialsRaw ? resolveGlobalMaterials(globalMaterialsRaw) : {};
-        const loader = new THREE.TextureLoader();
+        if (!textureLoaderRef.current) textureLoaderRef.current = new THREE.TextureLoader();
+        const loader = textureLoaderRef.current;
 
         group.traverse((child) => {
             if (!(child instanceof THREE.Mesh) || !child.material) return;
@@ -587,6 +625,7 @@ function AdditiveVariantMesh({
                 resolvedGlobalIds,
                 materialDataById,
                 objectSlotTypes,
+                materialTypes,
                 typeToDesignSlot,
             });
             if (!override || !override.fileURL) {
@@ -629,7 +668,7 @@ function AdditiveVariantMesh({
                 }
             );
         });
-    }, [isParametric, groupVersion, slotMaps, slotMapsReady, materialOverrides, instanceOverrides, globalMaterials, globalMaterialsRaw, materialDataById, objectSlotTypes, typeToDesignSlot, dimensions[0], dimensions[1], dimensions[2]]);
+    }, [isParametric, groupVersion, slotMaps, slotMapsReady, hasSlotTypesMap, materialOverrides, instanceOverrides, globalMaterials, globalMaterialsRaw, materialDataById, objectSlotTypes, materialTypes, typeToDesignSlot, dimensions[0], dimensions[1], dimensions[2]]);
 
     useEffect(() => {
         const group = groupRef.current;
@@ -906,7 +945,7 @@ function DragCutoutGuide3D({
 }
 
 export function DesignObject3D({
-    obj, position, origin, dimensions, modelScale, rotation, onObjectInteraction, onDeselect, isSelected, onObjectEdited, onObjectDeleted, onEditObject, onObjectDuplicate, room3d, magnetEnabled, allObjects, onDragStateChange, onSlotsDiscovered, onCountertopSurfacesDiscovered, interactionDisabled, instanceOverrides, globalMaterials, globalMaterialsRaw, materialDataById, slotTypesByModel, materialTypes, materials, typeToDesignSlot, forcedHidden, activeMeasurementSide, onSelectMeasurement, defaultHandleType
+    obj, position, origin, dimensions, modelScale, rotation, onObjectInteraction, onDeselect, isSelected, onObjectEdited, onObjectDeleted, onEditObject, onObjectDuplicate, room3d, magnetEnabled, allObjects, onDragStateChange, onSlotsDiscovered, onCountertopSurfacesDiscovered, interactionDisabled, instanceOverrides, globalMaterials, globalMaterialsRaw, materialDataById, failedMaterialIds, slotTypesByModel, materialTypes, materials, typeToDesignSlot, forcedHidden, activeMeasurementSide, onSelectMeasurement, defaultHandleType
 }: {
     obj: DesignObject,
     position: [number, number, number],
@@ -932,6 +971,7 @@ export function DesignObject3D({
     globalMaterials?: Record<string, AppliedMaterial>,
     globalMaterialsRaw?: GlobalMaterials,
     materialDataById?: Record<string, AppliedMaterial>,
+    failedMaterialIds?: Set<string>,
     slotTypesByModel?: Record<string, ObjectMaterialType[]>,
     materialTypes?: MaterialType[],
     materials?: MaterialMeta[],
@@ -1002,7 +1042,9 @@ export function DesignObject3D({
     const glbPartsRef = useRef<GlbPart[] | null>(null);
     const overrideVersionRef = useRef(0);
     const textureLoaderRef = useRef<THREE.TextureLoader | null>(null);
-    const slotsDiscoveredRef = useRef(false);
+    const primarySlotsRef = useRef<MaterialSlotInfo[]>([]);
+    const variantSlotsRef = useRef<Record<string, MaterialSlotInfo[]>>({});
+    const lastReportedSlotsSigRef = useRef<string>('');
     const lastCountertopSigRef = useRef<string>('');
     const [groupReady, setGroupReady] = useState(false);
     const [slotMapsReady, setSlotMapsReady] = useState(false);
@@ -1039,6 +1081,39 @@ export function DesignObject3D({
     onSlotsDiscoveredRef.current = onSlotsDiscovered;
     const onCountertopSurfacesDiscoveredRef = useRef(onCountertopSurfacesDiscovered);
     onCountertopSurfacesDiscoveredRef.current = onCountertopSurfacesDiscovered;
+
+    const reportMergedSlots = useCallback(() => {
+      const mergedMap = new Map<number, MaterialSlotInfo>();
+      for (const s of primarySlotsRef.current) {
+        if (!mergedMap.has(s.slot)) mergedMap.set(s.slot, s);
+      }
+      for (const list of Object.values(variantSlotsRef.current)) {
+        for (const s of list) {
+          if (!mergedMap.has(s.slot)) mergedMap.set(s.slot, s);
+        }
+      }
+      const merged = Array.from(mergedMap.values()).sort((a, b) => a.slot - b.slot);
+      if (merged.length === 0) return;
+      const sig = JSON.stringify(merged);
+      if (sig === lastReportedSlotsSigRef.current) return;
+      lastReportedSlotsSigRef.current = sig;
+      onSlotsDiscoveredRef.current?.(obj.id, merged);
+    }, [obj.id]);
+
+    const handleVariantSlotsDiscovered = useCallback((variantId: string, slots: MaterialSlotInfo[]) => {
+      const prev = variantSlotsRef.current[variantId];
+      if (slots.length === 0) {
+        if (prev && prev.length > 0) {
+          delete variantSlotsRef.current[variantId];
+          reportMergedSlots();
+        }
+        return;
+      }
+      if (JSON.stringify(prev ?? []) !== JSON.stringify(slots)) {
+        variantSlotsRef.current[variantId] = slots;
+        reportMergedSlots();
+      }
+    }, [reportMergedSlots]);
 
     const handleGltfReady = useCallback((group: THREE.Group | null) => {
       disposeMeshCsgCache(csgCacheRef.current, true);
@@ -1145,9 +1220,9 @@ export function DesignObject3D({
       setGroupReady(true);
       setGltfVersion(gltfVersionRef.current);
 
-      if (evaluatedParametric.slots.length > 0 && !slotsDiscoveredRef.current) {
-        slotsDiscoveredRef.current = true;
-        onSlotsDiscoveredRef.current?.(obj.id, evaluatedParametric.slots);
+      if (evaluatedParametric.slots.length > 0) {
+        primarySlotsRef.current = evaluatedParametric.slots;
+        reportMergedSlots();
       }
 
       return () => {
@@ -1157,7 +1232,7 @@ export function DesignObject3D({
         parametricHostGroup.remove(group);
         built.disposeGeometries();
       };
-    }, [isParametric, evaluatedParametric, obj.id, parametricHostGroup]);
+    }, [isParametric, evaluatedParametric, obj.id, parametricHostGroup, reportMergedSlots]);
 
     useEffect(() => {
       const group = gltfRef.current;
@@ -1283,14 +1358,18 @@ export function DesignObject3D({
         }
       });
       originalMaterialsRef.current = preservedMaterials;
-      if (slots.length > 0 && !slotsDiscoveredRef.current) {
-        slotsDiscoveredRef.current = true;
-        onSlotsDiscoveredRef.current?.(obj.id, slots);
+      if (slots.length > 0) {
+        primarySlotsRef.current = slots;
+        reportMergedSlots();
       }
-    }, [isParametric, groupReady, gltfVersion, slotMapsReady, obj.id]);
+    }, [isParametric, groupReady, gltfVersion, slotMapsReady, obj.id, reportMergedSlots]);
 
     const modelKey = `${obj.modelId}:${obj.version}`;
-    const objectSlotTypes = slotTypesByModel ? slotTypesByModel[modelKey] ?? null : undefined;
+    const hasSlotTypesMap = Boolean(slotTypesByModel);
+    const objectSlotTypes =
+      slotTypesByModel && Object.prototype.hasOwnProperty.call(slotTypesByModel, modelKey)
+        ? slotTypesByModel[modelKey]
+        : undefined;
 
     const variantCountertopSurfacesRef = useRef<Record<string, LocalCountertopPartBounds[]>>({});
     const [variantSurfacesVersion, setVariantSurfacesVersion] = useState(0);
@@ -1320,7 +1399,15 @@ export function DesignObject3D({
         }
       }
       if (changed) setVariantSurfacesVersion((v) => v + 1);
-    }, [additiveMeshes]);
+      let slotsChanged = false;
+      for (const id of Object.keys(variantSlotsRef.current)) {
+        if (!activeIds.has(id)) {
+          delete variantSlotsRef.current[id];
+          slotsChanged = true;
+        }
+      }
+      if (slotsChanged) reportMergedSlots();
+    }, [additiveMeshes, reportMergedSlots]);
 
     useEffect(() => {
       if (!onCountertopSurfacesDiscoveredRef.current) return;
@@ -1392,7 +1479,7 @@ export function DesignObject3D({
 
       const group = gltfRef.current;
       if (!group || !groupReady || !slotMapsReady) return;
-      if (obj.modelId && slotTypesByModel && objectSlotTypes === undefined) return;
+      if (obj.modelId && hasSlotTypesMap && objectSlotTypes === undefined) return;
 
       const discovered = [
         ...measureGlbCountertopBoundsInParent(
@@ -1445,7 +1532,7 @@ export function DesignObject3D({
       const maps = slotMapsRef.current;
       if (!group || !localUri || !groupReady) return;
 
-      if (!slotMapsReady || (obj.modelId && slotTypesByModel && objectSlotTypes === undefined)) {
+      if (!slotMapsReady || (obj.modelId && hasSlotTypesMap && objectSlotTypes === undefined)) {
         setTexturesResolved(false);
         return;
       }
@@ -1502,12 +1589,21 @@ export function DesignObject3D({
             resolvedGlobalIds,
             materialDataById,
             objectSlotTypes,
+            materialTypes,
             typeToDesignSlot,
           });
 
           if (targetMaterialId && (!override || !override.fileURL)) {
-            waitingForMaterialData = true;
-            child.material = createWhitePlaceholderMaterial(baseMat);
+            const hasFailed = Boolean(failedMaterialIds?.has(targetMaterialId));
+            if (!hasFailed && !override) {
+              waitingForMaterialData = true;
+              child.material = createWhitePlaceholderMaterial(baseMat);
+              return;
+            }
+            const slotOrig = originalMaterialsRef.current.get(slot) ?? orig;
+            if (slotOrig && child.material !== slotOrig) {
+              child.material = slotOrig;
+            }
             return;
           }
 
@@ -1576,7 +1672,7 @@ export function DesignObject3D({
       } else {
         setTexturesResolved(false);
       }
-    }, [isParametric, instanceOverrides, globalMaterials, globalMaterialsRaw, materialDataById, obj.materialOverrides, obj.modelId, localUri, dimensions[0], dimensions[1], dimensions[2], slotMapsReady, groupReady, gltfVersion, objectSlotTypes, slotTypesByModel, typeToDesignSlot]);
+    }, [isParametric, instanceOverrides, globalMaterials, globalMaterialsRaw, materialDataById, failedMaterialIds, obj.materialOverrides, obj.modelId, localUri, dimensions[0], dimensions[1], dimensions[2], slotMapsReady, groupReady, gltfVersion, objectSlotTypes, hasSlotTypesMap, materialTypes, typeToDesignSlot]);
 
     const isDraggingRef = useRef(false);
     const onDragStateChangeRef = useRef(onDragStateChange);
@@ -1944,6 +2040,7 @@ export function DesignObject3D({
                                  globalMaterialsRaw={globalMaterialsRaw}
                                  materialDataById={materialDataById}
                                  objectSlotTypes={objectSlotTypes}
+                                 hasSlotTypesMap={Boolean(obj.modelId && hasSlotTypesMap)}
                                  typeToDesignSlot={typeToDesignSlot}
                                  worldCutters={worldCutters}
                                  isCountertopFixture={isCountertopFixture}
@@ -1956,6 +2053,7 @@ export function DesignObject3D({
                                  materialTypes={materialTypes}
                                  materials={materials}
                                  onVariantCountertopSurfaces={handleVariantCountertopSurfaces}
+                                 onVariantSlotsDiscovered={handleVariantSlotsDiscovered}
                              />
                          ))}
                      </>
@@ -1990,6 +2088,7 @@ export function DesignObject3D({
                                  globalMaterialsRaw={globalMaterialsRaw}
                                  materialDataById={materialDataById}
                                  objectSlotTypes={objectSlotTypes}
+                                 hasSlotTypesMap={Boolean(obj.modelId && hasSlotTypesMap)}
                                  typeToDesignSlot={typeToDesignSlot}
                                  worldCutters={worldCutters}
                                  isCountertopFixture={isCountertopFixture}
@@ -2002,6 +2101,7 @@ export function DesignObject3D({
                                  materialTypes={materialTypes}
                                  materials={materials}
                                  onVariantCountertopSurfaces={handleVariantCountertopSurfaces}
+                                 onVariantSlotsDiscovered={handleVariantSlotsDiscovered}
                              />
                          ))}
                      </group>
@@ -2021,6 +2121,7 @@ export function DesignObject3D({
                              globalMaterialsRaw={globalMaterialsRaw}
                              materialDataById={materialDataById}
                              objectSlotTypes={objectSlotTypes}
+                             hasSlotTypesMap={Boolean(obj.modelId && hasSlotTypesMap)}
                              typeToDesignSlot={typeToDesignSlot}
                              worldCutters={worldCutters}
                              isCountertopFixture={isCountertopFixture}
@@ -2033,6 +2134,7 @@ export function DesignObject3D({
                              materialTypes={materialTypes}
                              materials={materials}
                              onVariantCountertopSurfaces={handleVariantCountertopSurfaces}
+                             onVariantSlotsDiscovered={handleVariantSlotsDiscovered}
                          />
                      ))}
                  </>

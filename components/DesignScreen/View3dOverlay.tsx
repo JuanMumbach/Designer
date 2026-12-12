@@ -67,6 +67,9 @@ interface View3dOverlayProps {
   onSaveProjectCloud: () => void;
   onExport3d: () => void;
   onExportDae: () => void;
+  onExportCatalogIndex?: () => void;
+  onCopyProjectForAi?: () => void;
+  onOpenApplyAiPatch?: () => void;
   isExporting: boolean;
   isExportingDae?: boolean;
   wallContextMenu?: { wallId: WallIdentifier; x: number; y: number } | null;
@@ -183,6 +186,9 @@ export default function View3dOverlay({
   onSaveProjectCloud,
   onExport3d,
   onExportDae,
+  onExportCatalogIndex,
+  onCopyProjectForAi,
+  onOpenApplyAiPatch,
   isExporting,
   isExportingDae = false,
   wallContextMenu,
@@ -823,6 +829,20 @@ export default function View3dOverlay({
             <View style={styles.dropdownDivider} />
             <DropdownItem label="Generate Images" onPress={() => { closeOptionsMenu(); openGenerateImagesModal(); }} />
             <DropdownItem label="Import from file" onPress={() => { closeOptionsMenu(); onLoadProject(); }} />
+            {(onCopyProjectForAi || onOpenApplyAiPatch || onExportCatalogIndex) && (
+              <>
+                <View style={styles.dropdownDivider} />
+                {onCopyProjectForAi && (
+                  <DropdownItem label="Copy Project for AI" onPress={() => { closeOptionsMenu(); onCopyProjectForAi(); }} />
+                )}
+                {onOpenApplyAiPatch && (
+                  <DropdownItem label="Apply AI Patch..." onPress={() => { closeOptionsMenu(); onOpenApplyAiPatch(); }} />
+                )}
+                {onExportCatalogIndex && (
+                  <DropdownItem label="Export Catalog Index" onPress={() => { closeOptionsMenu(); onExportCatalogIndex(); }} />
+                )}
+              </>
+            )}
             <View
               style={styles.dropdownExportItem}
               {...({ onMouseEnter: handleExportHoverIn, onMouseLeave: handleExportHoverOut } as unknown as ViewProps)}

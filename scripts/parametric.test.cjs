@@ -583,3 +583,73 @@ test('applyParametricVariableRenames applies sequential renames cleanly', () => 
   assert.equal(noOp.updatedExpressions, 0);
   assert.equal(noOp.definition, def);
 });
+
+test('resolveSlotMaterial resolves materialTypeId via materialTypes and supports case-insensitive global fallbacks', () => {
+  const designMaterialDefaults = loadTypeScript('services/designMaterialDefaults.ts', {
+    '../constants/designMaterials.json': { designMaterialSlots: [] },
+    './budget': budget,
+  });
+  const remote3dModel = loadTypeScript('components/DesignScreen/3dView/remote3dModel.tsx', {
+    react: require('react'),
+    three: THREE,
+    '../../../services/designMaterialDefaults': designMaterialDefaults,
+  });
+  const { resolveSlotMaterial } = remote3dModel;
+
+  const appliedWood = { fileURL: 'file:///wood.jpg', scaleU: 100, scaleV: 100, version: 1 };
+  const appliedStone = { fileURL: 'file:///stone.jpg', scaleU: 100, scaleV: 100, version: 1 };
+  const appliedCustom = { fileURL: 'file:///custom.jpg', scaleU: 100, scaleV: 100, version: 1 };
+
+  // 1. Falls back to looking up materialTypeId in materialTypes when materialTypeName is missing
+  const viaMaterialTypes = resolveSlotMaterial({
+    slot: 0,
+    slotName: 'Slot 0',
+    resolvedGlobalIds: { front: 'mat-wood' },
+    globalMaterials: { front: appliedWood },
+    objectSlotTypes: [{ slot: 0, materialTypeId: 'type-melamina', displayName: 'Frente' }],
+    materialTypes: [{ id: 'type-melamina', name: 'Melamina' }],
+    typeToDesignSlot: { melamina: 'front' },
+  });
+  assert.equal(viaMaterialTypes.targetMaterialId, 'mat-wood');
+  assert.deepEqual(viaMaterialTypes.override, appliedWood);
+
+  // 2. Case-insensitive globalMaterials / resolvedGlobalIds fallback by slotName
+  const viaCaseInsensitiveSlotName = resolveSlotMaterial({
+    slot: 1,
+    slotName: 'MESADA',
+    resolvedGlobalIds: { mesada: 'mat-stone' },
+    globalMaterials: { mesada: appliedStone },
+    objectSlotTypes: [],
+    materialTypes: [],
+    typeToDesignSlot: {},
+  });
+  assert.equal(viaCaseInsensitiveSlotName.targetMaterialId, 'mat-stone');
+  assert.deepEqual(viaCaseInsensitiveSlotName.override, appliedStone);
+
+  // 3. Case-insensitive globalMaterials / resolvedGlobalIds fallback by typeName
+  const viaCaseInsensitiveTypeName = resolveSlotMaterial({
+    slot: 2,
+    slotName: 'Board_2',
+    resolvedGlobalIds: { granito: 'mat-stone' },
+    globalMaterials: { Granito: appliedStone },
+    objectSlotTypes: [{ slot: 2, materialTypeId: 'type-granito' }],
+    materialTypes: [{ id: 'type-granito', name: 'GRANITO' }],
+    typeToDesignSlot: {},
+  });
+  assert.equal(viaCaseInsensitiveTypeName.targetMaterialId, 'mat-stone');
+  assert.deepEqual(viaCaseInsensitiveTypeName.override, appliedStone);
+
+  // 4. Instance override + materialDataById fallback
+  const viaInstanceOverride = resolveSlotMaterial({
+    slot: 0,
+    slotName: 'Slot 0',
+    materialOverrides: { 0: 'mat-custom' },
+    resolvedGlobalIds: { front: 'mat-wood' },
+    materialDataById: { 'mat-custom': appliedCustom },
+    objectSlotTypes: [{ slot: 0, materialTypeId: 'type-melamina' }],
+    materialTypes: [{ id: 'type-melamina', name: 'Melamina' }],
+    typeToDesignSlot: { melamina: 'front' },
+  });
+  assert.equal(viaInstanceOverride.targetMaterialId, 'mat-custom');
+  assert.deepEqual(viaInstanceOverride.override, appliedCustom);
+});

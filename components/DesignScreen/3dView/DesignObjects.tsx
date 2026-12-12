@@ -450,6 +450,7 @@ export default function DesignObjectsRenderer({
   globalMaterials,
   globalMaterialsRaw,
   materialDataById,
+  failedMaterialIds,
   slotTypesByModel,
   materialTypes,
   materials,
@@ -477,6 +478,7 @@ export default function DesignObjectsRenderer({
   globalMaterials?: Record<string, AppliedMaterial>,
   globalMaterialsRaw?: GlobalMaterials,
   materialDataById?: Record<string, AppliedMaterial>,
+  failedMaterialIds?: Set<string>,
   slotTypesByModel?: Record<string, ObjectMaterialType[]>,
   materialTypes?: MaterialType[],
   materials?: MaterialMeta[],
@@ -519,6 +521,7 @@ export default function DesignObjectsRenderer({
                              globalMaterials={globalMaterials}
                              globalMaterialsRaw={globalMaterialsRaw}
                              materialDataById={materialDataById}
+                             failedMaterialIds={failedMaterialIds}
                              slotTypesByModel={slotTypesByModel}
                              materialTypes={materialTypes}
                              materials={materials}
@@ -583,6 +586,7 @@ function DesignObjectWithMaterials({
   globalMaterials,
   globalMaterialsRaw,
   materialDataById,
+  failedMaterialIds,
   slotTypesByModel,
   materialTypes,
   materials,
@@ -616,6 +620,7 @@ function DesignObjectWithMaterials({
   globalMaterials?: Record<string, AppliedMaterial>,
   globalMaterialsRaw?: GlobalMaterials,
   materialDataById?: Record<string, AppliedMaterial>,
+  failedMaterialIds?: Set<string>,
   slotTypesByModel?: Record<string, ObjectMaterialType[]>,
   materialTypes?: MaterialType[],
   materials?: MaterialMeta[],
@@ -657,6 +662,7 @@ function DesignObjectWithMaterials({
       globalMaterials={globalMaterials}
       globalMaterialsRaw={globalMaterialsRaw}
       materialDataById={materialDataById}
+      failedMaterialIds={failedMaterialIds}
       slotTypesByModel={slotTypesByModel}
       materialTypes={materialTypes}
       materials={materials}

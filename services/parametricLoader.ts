@@ -32,6 +32,11 @@ export async function loadParametricModelFromUri(uri: string): Promise<Parametri
   return structuredClone(definition);
 }
 
+export function getCachedParametricDefinition(uri: string): ParametricModelDefinition | undefined {
+  const cached = definitionCache.get(uri);
+  return cached ? structuredClone(cached) : undefined;
+}
+
 export function clearParametricDefinitionCache(uri?: string): void {
   if (uri) {
     definitionCache.delete(uri);
