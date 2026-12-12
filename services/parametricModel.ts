@@ -1,6 +1,11 @@
 import type { ObjectProperties } from './api';
 import type { MaterialPart } from './materialParts';
-import { evaluateConditionExpression, evaluateMeasureValue } from './parametricExpression';
+import {
+  evaluateConditionExpression,
+  evaluateMeasureValue,
+  isReservedExpressionFunction,
+  renameExpressionVariable,
+} from './parametricExpression';
 
 export type GeometryType = 'glb' | 'parametric';
 export type ParametricUnit = 'mm' | 'cm' | 'm';
@@ -93,7 +98,7 @@ export interface ParametricValidationResult {
   boardErrors: Record<string, string[]>;
 }
 
-const VALID_VAR_KEY = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+export const VALID_VAR_KEY = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
 const GLB_MAGIC = 0x46546c67;
 const MAX_REPEAT_COUNT = 200;
 
@@ -717,6 +722,176 @@ export function parseParametricDefinitionJson(raw: unknown): ParametricModelDefi
         }
       : {}),
   };
+}
+
+export function validateVariableKey(
+  key: string,
+  existingKeys: string[],
+  currentKey?: string
+): string | null {
+  const trimmed = key.trim();
+  if (!trimmed) {
+    return 'La clave del parámetro es obligatoria.';
+  }
+  if (!VALID_VAR_KEY.test(trimmed)) {
+    return 'Clave inválida. Usá letras, números y "_", sin comenzar con número.';
+  }
+  if (isReservedExpressionFunction(trimmed)) {
+    return `"${trimmed}" es una función reservada y no puede usarse como parámetro.`;
+  }
+  const normalizedCurrent = currentKey?.trim();
+  if (existingKeys.some((k) => k.trim() === trimmed && k.trim() !== normalizedCurrent)) {
+    return `La variable "${trimmed}" ya existe.`;
+  }
+  return null;
+}
+
+export function renameParametricVariable(
+  definition: ParametricModelDefinition,
+  oldKey: string,
+  newKey: string
+): { definition: ParametricModelDefinition; changed: boolean; updatedExpressions: number } {
+  const from = oldKey.trim();
+  const to = newKey.trim();
+  if (!from || !to || from === to) {
+    return { definition, changed: false, updatedExpressions: 0 };
+  }
+
+  let updatedExpressions = 0;
+
+  const renameMeasure = (val: MeasureValue): MeasureValue => {
+    if (typeof val !== 'string') return val;
+    const res = renameExpressionVariable(val, from, to);
+    if (res.changed) {
+      updatedExpressions += 1;
+      return res.result;
+    }
+    return val;
+  };
+
+  let varChanged = false;
+  const variables = definition.variables.map((v) => {
+    if (v.key === from) {
+      varChanged = true;
+      return { ...v, key: to };
+    }
+    return v;
+  });
+
+  const boards = definition.boards.map((board) => {
+    const indexVar = board.repeat ? (board.repeat.indexVar?.trim() || 'i') : undefined;
+    const isShadowed = indexVar === from;
+
+    let nextRepeat = board.repeat;
+    if (board.repeat) {
+      const nextCount = renameMeasure(board.repeat.count);
+      if (nextCount !== board.repeat.count) {
+        nextRepeat = { ...board.repeat, count: nextCount };
+      }
+    }
+
+    if (isShadowed) {
+      return nextRepeat !== board.repeat ? { ...board, repeat: nextRepeat } : board;
+    }
+
+    const nextX = renameMeasure(board.position.x);
+    const nextY = renameMeasure(board.position.y);
+    const nextZ = renameMeasure(board.position.z);
+    const nextW = renameMeasure(board.size.width);
+    const nextH = renameMeasure(board.size.height);
+    const nextD = renameMeasure(board.size.depth);
+
+    let nextVisibleWhen = board.visibleWhen;
+    if (typeof board.visibleWhen === 'string') {
+      const res = renameExpressionVariable(board.visibleWhen, from, to);
+      if (res.changed) {
+        updatedExpressions += 1;
+        nextVisibleWhen = res.result;
+      }
+    }
+
+    const posChanged = nextX !== board.position.x || nextY !== board.position.y || nextZ !== board.position.z;
+    const sizeChanged = nextW !== board.size.width || nextH !== board.size.height || nextD !== board.size.depth;
+    const visChanged = nextVisibleWhen !== board.visibleWhen;
+    const repeatChanged = nextRepeat !== board.repeat;
+
+    if (!posChanged && !sizeChanged && !visChanged && !repeatChanged) {
+      return board;
+    }
+
+    return {
+      ...board,
+      ...(posChanged ? { position: { x: nextX, y: nextY, z: nextZ } } : {}),
+      ...(sizeChanged ? { size: { width: nextW, height: nextH, depth: nextD } } : {}),
+      ...(visChanged ? { visibleWhen: nextVisibleWhen } : {}),
+      ...(repeatChanged ? { repeat: nextRepeat } : {}),
+    };
+  });
+
+  let nextSizeExpressions = definition.sizeExpressions;
+  if (definition.sizeExpressions) {
+    const nextWidth =
+      definition.sizeExpressions.width !== undefined
+        ? renameMeasure(definition.sizeExpressions.width)
+        : undefined;
+    const nextHeight =
+      definition.sizeExpressions.height !== undefined
+        ? renameMeasure(definition.sizeExpressions.height)
+        : undefined;
+    const nextDepth =
+      definition.sizeExpressions.depth !== undefined
+        ? renameMeasure(definition.sizeExpressions.depth)
+        : undefined;
+
+    if (
+      nextWidth !== definition.sizeExpressions.width ||
+      nextHeight !== definition.sizeExpressions.height ||
+      nextDepth !== definition.sizeExpressions.depth
+    ) {
+      nextSizeExpressions = {
+        ...definition.sizeExpressions,
+        ...(nextWidth !== undefined ? { width: nextWidth } : {}),
+        ...(nextHeight !== undefined ? { height: nextHeight } : {}),
+        ...(nextDepth !== undefined ? { depth: nextDepth } : {}),
+      };
+    }
+  }
+
+  const changed = varChanged || updatedExpressions > 0;
+  if (!changed) {
+    return { definition, changed: false, updatedExpressions: 0 };
+  }
+
+  return {
+    definition: {
+      ...definition,
+      variables,
+      boards,
+      ...(nextSizeExpressions ? { sizeExpressions: nextSizeExpressions } : {}),
+    },
+    changed: true,
+    updatedExpressions,
+  };
+}
+
+export function applyParametricVariableRenames(
+  definition: ParametricModelDefinition,
+  renames: { from: string; to: string }[]
+): { definition: ParametricModelDefinition; changed: boolean; updatedExpressions: number } {
+  let current = definition;
+  let changed = false;
+  let updatedExpressions = 0;
+
+  for (const { from, to } of renames) {
+    const res = renameParametricVariable(current, from, to);
+    if (res.changed) {
+      current = res.definition;
+      changed = true;
+      updatedExpressions += res.updatedExpressions;
+    }
+  }
+
+  return { definition: current, changed, updatedExpressions };
 }
 
 export function createDefaultParametricDefinition(): ParametricModelDefinition {

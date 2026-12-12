@@ -29,6 +29,7 @@ import {
   MaterialType,
   ObjectCategory,
   ObjectMaterialType,
+  updateObjectVariant,
 } from '../../../services/api';
 import {
   createDefaultCountertopSurfaceSpec,
@@ -49,8 +50,14 @@ import {
   serializeModelUnitSegment,
   suggestModelUnitFromBoundingSize,
 } from '../../../services/modelUnits';
-import { ObjectVariant, parseDefaultVariantsSegment, resolveActiveVariants } from '../../../services/variants';
 import {
+  isVariantParametric,
+  ObjectVariant,
+  parseDefaultVariantsSegment,
+  resolveActiveVariants,
+} from '../../../services/variants';
+import {
+  applyParametricVariableRenames,
   createDefaultParametricDefinition,
   evaluateParametricModel,
   GeometryType,
@@ -60,6 +67,7 @@ import {
   validateParametricDefinition,
 } from '../../../services/parametricModel';
 import {
+  clearParametricDefinitionCache,
   loadParametricModelFromUri,
   serializeParametricDefinitionBytes,
 } from '../../../services/parametricLoader';
@@ -288,6 +296,7 @@ export default function ObjectEditor({
   const [parametricLoading, setParametricLoading] = useState(false);
   const [parametricLoadError, setParametricLoadError] = useState<string | null>(null);
   const loadedParametricSnapshotRef = React.useRef<string | null>(null);
+  const pendingVarRenamesRef = React.useRef<{ from: string; to: string }[]>([]);
   const [selectedBehaviour, setSelectedBehaviour] = useState(
     parsedInitial.behaviour
   );
@@ -329,7 +338,7 @@ export default function ObjectEditor({
   const [ctSurfaceOffsetZ, setCtSurfaceOffsetZ] = useState<string>(
     String(parsedInitial.countertopSurface?.offsetZ ?? 0)
   );
-  const [objectProperties, setObjectProperties] = useState(
+  const [objectProperties] = useState(
     parsedInitial.other
   );
   const [isPublic, setIsPublic] = useState(initial?.isPublic ?? false);
@@ -741,6 +750,41 @@ export default function ObjectEditor({
         },
         isEdit
       );
+
+      if (
+        geometryType === 'parametric' &&
+        isEdit &&
+        objectId &&
+        pendingVarRenamesRef.current.length > 0
+      ) {
+        const pendingRenames = [...pendingVarRenamesRef.current];
+        const version = await fetchObjectVersion(objectId);
+        const variants =
+          version.variants ?? (await fetchObjectVariants(objectId, version.version));
+        for (const variant of variants) {
+          if (!isVariantParametric(variant) || !variant.fileURL) continue;
+          const variantDef = await loadParametricModelFromUri(variant.fileURL);
+          const renamed = applyParametricVariableRenames(variantDef, pendingRenames);
+          if (!renamed.changed) continue;
+          const variantSlug =
+            variant.name
+              .trim()
+              .toLowerCase()
+              .replace(/[^a-z0-9_-]+/g, '_')
+              .replace(/^_+|_+$/g, '') || 'parametric_variant';
+          const nextVariantUrl = await uploadBytesToFirebase(
+            serializeParametricDefinitionBytes(renamed.definition),
+            'application/json',
+            'models',
+            `${variantSlug}.json`
+          );
+          await updateObjectVariant(variant.id, { fileUrl: nextVariantUrl });
+          clearParametricDefinitionCache(variant.fileURL);
+        }
+        pendingVarRenamesRef.current = [];
+        setVariantsReloadKey((k) => k + 1);
+      }
+
       setSaving(false);
       if (result?.slotAssignment) {
       } else {
@@ -1160,6 +1204,9 @@ export default function ObjectEditor({
               previewValues={parametricPreviewValues}
               onChange={setParametricDef}
               onPreviewValuesChange={setParametricPreviewValues}
+              onVariableRenamed={(oldKey, newKey) => {
+                pendingVarRenamesRef.current.push({ from: oldKey, to: newKey });
+              }}
               onHighlightSlot={onHighlightSlot}
               slotTypes={modelSlotTypes}
               materialTypes={materialTypes}
@@ -1216,17 +1263,6 @@ export default function ObjectEditor({
           </View>
         )}
 
-        <View style={formStyles.field}>
-          <Text style={formStyles.label}>Propiedades del objeto</Text>
-          <TextInput
-            style={[formStyles.input, formStyles.multiline, inputsDisabled && formStyles.inputDisabled]}
-            value={objectProperties}
-            onChangeText={setObjectProperties}
-            placeholder="ej. height:0.8"
-            multiline
-            editable={!inputsDisabled}
-          />
-        </View>
         {isEdit && !!onRegenerateThumbnail && (
           <Pressable
             style={[

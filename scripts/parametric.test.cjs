@@ -421,3 +421,165 @@ test('parametric edge outlines do not intercept raycasts outside mesh bounds or 
   adjacentMesh.material.dispose();
   moveSprite.material.dispose();
 });
+
+test('renameExpressionVariable replaces only matching variable tokens while preserving formatting and functions', () => {
+  assert.equal(exprEngine.isReservedExpressionFunction('min'), true);
+  assert.equal(exprEngine.isReservedExpressionFunction('clamp'), true);
+  assert.equal(exprEngine.isReservedExpressionFunction('width'), false);
+  assert.equal(exprEngine.isReservedExpressionFunction('toString'), false);
+
+  const basic = exprEngine.renameExpressionVariable('  a + alto + a_1 + (a * 2)  ', 'a', 'ancho');
+  assert.equal(basic.changed, true);
+  assert.equal(basic.error, undefined);
+  assert.equal(basic.result, '  ancho + alto + a_1 + (ancho * 2)  ');
+
+  const fnCall = exprEngine.renameExpressionVariable('min(min, max(min, 10)) + min (1, 2)', 'min', 'minVal');
+  assert.equal(fnCall.changed, true);
+  assert.equal(fnCall.result, 'min(minVal, max(minVal, 10)) + min (1, 2)');
+
+  const unchanged = exprEngine.renameExpressionVariable('width - 2 * thickness', 'depth', 'prof');
+  assert.equal(unchanged.changed, false);
+  assert.equal(unchanged.result, 'width - 2 * thickness');
+
+  const sameName = exprEngine.renameExpressionVariable('width + 10', 'width', 'width');
+  assert.equal(sameName.changed, false);
+  assert.equal(sameName.result, 'width + 10');
+
+  const invalid = exprEngine.renameExpressionVariable('width @ 10', 'width', 'ancho');
+  assert.equal(invalid.changed, false);
+  assert.ok(invalid.error);
+  assert.equal(invalid.result, 'width @ 10');
+});
+
+test('findUnknownExpressionVariables identifies unknown variables and reports syntax errors', () => {
+  const known = new Set(['width', 'height', 'thickness']);
+
+  const allKnown = exprEngine.findUnknownExpressionVariables('clamp(width - 2 * thickness, 100, height)', known);
+  assert.deepEqual(allKnown.unknown, []);
+  assert.equal(allKnown.error, undefined);
+
+  const withUnknown = exprEngine.findUnknownExpressionVariables('width + foo - bar + foo', known);
+  assert.deepEqual(withUnknown.unknown, ['foo', 'bar']);
+  assert.equal(withUnknown.error, undefined);
+
+  const syntaxErr = exprEngine.findUnknownExpressionVariables('width + * 2', known);
+  assert.deepEqual(syntaxErr.unknown, []);
+  assert.ok(syntaxErr.error);
+});
+
+test('validateVariableKey enforces format, reserved functions, and uniqueness', () => {
+  const existing = ['width', 'height', 'thickness'];
+
+  assert.equal(parametricModel.validateVariableKey('depth', existing), null);
+  assert.equal(parametricModel.validateVariableKey('width', existing, 'width'), null);
+  assert.ok(parametricModel.validateVariableKey('', existing));
+  assert.ok(parametricModel.validateVariableKey('   ', existing));
+  assert.ok(parametricModel.validateVariableKey('123abc', existing));
+  assert.ok(parametricModel.validateVariableKey('my-var', existing));
+  assert.ok(parametricModel.validateVariableKey('min', existing));
+  assert.ok(parametricModel.validateVariableKey('clamp', existing));
+  assert.ok(parametricModel.validateVariableKey('width', existing));
+  assert.ok(parametricModel.validateVariableKey('width', existing, 'height'));
+});
+
+test('renameParametricVariable cascades renames purely, respects repeat.indexVar shadowing, visibleWhen, and sizeExpressions', () => {
+  const baseDef = {
+    schemaVersion: 1,
+    units: 'mm',
+    variables: [
+      { key: 'width', label: 'Ancho', defaultValue: 800, min: 300, max: 1600, step: 10 },
+      { key: 'height', label: 'Alto', defaultValue: 900, min: 300, max: 2400, step: 10 },
+      { key: 'i', label: 'Indice global', defaultValue: 2, min: 1, max: 10, step: 1 },
+      { key: 'idx', label: 'Indice custom', defaultValue: 3, min: 1, max: 10, step: 1 },
+    ],
+    boards: [
+      {
+        id: 'b1',
+        name: 'Lateral',
+        position: { x: 0, y: 0, z: 0 },
+        size: { width: 18, height: 'height', depth: 'width / 2' },
+        materialSlot: 0,
+        visibleWhen: 'width >= 600',
+      },
+      {
+        id: 'b_default_i',
+        name: 'Estante default i',
+        position: { x: 'i * 10', y: 'height / 2', z: 0 },
+        size: { width: 'width - 36', height: 18, depth: 300 },
+        materialSlot: 0,
+        visibleWhen: 'i >= 0 && width >= 600',
+        repeat: { count: 'i' },
+      },
+      {
+        id: 'b_custom_idx',
+        name: 'Estante custom idx',
+        position: { x: 'idx * 10', y: 'i * 5', z: 0 },
+        size: { width: 'width - 36', height: 18, depth: 300 },
+        materialSlot: 0,
+        visibleWhen: 'idx >= 0',
+        repeat: { count: 'idx', indexVar: 'idx' },
+      },
+    ],
+    sizeExpressions: {
+      width: 'width',
+      height: 'height + 10',
+      depth: 580,
+    },
+  };
+
+  const snapshot = JSON.stringify(baseDef);
+
+  const renamedWidth = parametricModel.renameParametricVariable(baseDef, 'width', 'ancho');
+  assert.equal(JSON.stringify(baseDef), snapshot);
+  assert.equal(renamedWidth.changed, true);
+  assert.equal(renamedWidth.definition.variables[0].key, 'ancho');
+  assert.equal(renamedWidth.definition.boards[0].size.depth, 'ancho / 2');
+  assert.equal(renamedWidth.definition.boards[0].visibleWhen, 'ancho >= 600');
+  assert.equal(renamedWidth.definition.boards[1].size.width, 'ancho - 36');
+  assert.equal(renamedWidth.definition.boards[1].visibleWhen, 'i >= 0 && ancho >= 600');
+  assert.equal(renamedWidth.definition.boards[2].size.width, 'ancho - 36');
+  assert.equal(renamedWidth.definition.sizeExpressions.width, 'ancho');
+  assert.equal(renamedWidth.definition.sizeExpressions.height, 'height + 10');
+  assert.equal(renamedWidth.updatedExpressions, 6);
+
+  const renamedI = parametricModel.renameParametricVariable(baseDef, 'i', 'cant');
+  assert.equal(renamedI.changed, true);
+  assert.equal(renamedI.definition.variables[2].key, 'cant');
+  assert.equal(renamedI.definition.boards[1].repeat.count, 'cant');
+  assert.equal(renamedI.definition.boards[1].position.x, 'i * 10');
+  assert.equal(renamedI.definition.boards[1].visibleWhen, 'i >= 0 && width >= 600');
+  assert.equal(renamedI.definition.boards[2].position.y, 'cant * 5');
+  assert.equal(renamedI.updatedExpressions, 2);
+
+  const renamedIdx = parametricModel.renameParametricVariable(baseDef, 'idx', 'pasos');
+  assert.equal(renamedIdx.changed, true);
+  assert.equal(renamedIdx.definition.variables[3].key, 'pasos');
+  assert.equal(renamedIdx.definition.boards[2].repeat.count, 'pasos');
+  assert.equal(renamedIdx.definition.boards[2].position.x, 'idx * 10');
+  assert.equal(renamedIdx.definition.boards[2].visibleWhen, 'idx >= 0');
+  assert.equal(renamedIdx.updatedExpressions, 1);
+});
+
+test('applyParametricVariableRenames applies sequential renames cleanly', () => {
+  const def = parametricModel.createDefaultParametricDefinition();
+  const res = parametricModel.applyParametricVariableRenames(def, [
+    { from: 'width', to: 'ancho' },
+    { from: 'height', to: 'alto' },
+    { from: 'ancho', to: 'w_total' },
+  ]);
+
+  assert.equal(res.changed, true);
+  assert.ok(res.updatedExpressions > 0);
+  assert.equal(res.definition.variables[0].key, 'w_total');
+  assert.equal(res.definition.variables[1].key, 'alto');
+  assert.equal(parametricModel.validateParametricDefinition(res.definition).valid, true);
+
+  const evalBefore = parametricModel.evaluateParametricModel(def, {});
+  const evalAfter = parametricModel.evaluateParametricModel(res.definition, {});
+  assert.deepEqual(evalAfter.dimensionsMeters, evalBefore.dimensionsMeters);
+
+  const noOp = parametricModel.applyParametricVariableRenames(def, []);
+  assert.equal(noOp.changed, false);
+  assert.equal(noOp.updatedExpressions, 0);
+  assert.equal(noOp.definition, def);
+});

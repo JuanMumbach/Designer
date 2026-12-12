@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Pressable,
   StyleSheet,
@@ -9,7 +9,10 @@ import {
 import { COLORS, RADII } from '../../../constants/theme';
 import { MaterialType, ObjectMaterialType } from '../../../services/api';
 import { resolveIsSlotDefaultCountertop } from '../../../services/countertopSurfaces';
-import { evaluateMeasureValue } from '../../../services/parametricExpression';
+import {
+  evaluateMeasureValue,
+  findUnknownExpressionVariables,
+} from '../../../services/parametricExpression';
 import {
   evaluateParametricModel,
   GrainOrientation,
@@ -19,8 +22,10 @@ import {
   ParametricModelDefinition,
   ParametricUnit,
   ParametricVariable,
+  renameParametricVariable,
   resolveParametricValues,
   validateParametricDefinition,
+  validateVariableKey,
 } from '../../../services/parametricModel';
 import Toggle from '../../Toggle';
 import { formStyles } from '../FormPanel';
@@ -30,6 +35,7 @@ interface ParametricModelEditorProps {
   previewValues: Record<string, number>;
   onChange: (next: ParametricModelDefinition) => void;
   onPreviewValuesChange: (next: Record<string, number>) => void;
+  onVariableRenamed?: (oldKey: string, newKey: string) => void;
   onHighlightSlot?: (slot: number | null) => void;
   slotTypes?: ObjectMaterialType[];
   materialTypes?: MaterialType[];
@@ -70,11 +76,39 @@ function parseMeasureInput(raw: string): MeasureValue {
   return raw;
 }
 
+interface FormulaDisplayToken {
+  type: 'ident' | 'text';
+  value: string;
+  isCall?: boolean;
+}
+
+function tokenizeFormulaForDisplay(expr: string): FormulaDisplayToken[] {
+  const tokens: FormulaDisplayToken[] = [];
+  const regex = /[a-zA-Z_][a-zA-Z0-9_]*/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(expr)) !== null) {
+    if (match.index > lastIndex) {
+      tokens.push({ type: 'text', value: expr.slice(lastIndex, match.index) });
+    }
+    const endIndex = match.index + match[0].length;
+    const rest = expr.slice(endIndex);
+    const isCall = /^\s*\(/.test(rest);
+    tokens.push({ type: 'ident', value: match[0], isCall });
+    lastIndex = endIndex;
+  }
+  if (lastIndex < expr.length) {
+    tokens.push({ type: 'text', value: expr.slice(lastIndex) });
+  }
+  return tokens;
+}
+
 export default function ParametricModelEditor({
   definition,
   previewValues,
   onChange,
   onPreviewValuesChange,
+  onVariableRenamed,
   onHighlightSlot,
   slotTypes,
   materialTypes,
@@ -84,6 +118,19 @@ export default function ParametricModelEditor({
     definition.boards[0]?.id ?? null
   );
   const [draftVarNumbers, setDraftVarNumbers] = useState<Record<string, string>>({});
+  const [draftVarKeys, setDraftVarKeys] = useState<Record<number, string>>({});
+  const [focusedMeasureField, setFocusedMeasureField] = useState<string | null>(null);
+  const measureSelectionsRef = useRef<Record<string, { start: number; end: number }>>({});
+
+  const knownVarKeys = useMemo(
+    () => definition.variables.map((v) => v.key),
+    [definition.variables]
+  );
+
+  const knownVarSet = useMemo(
+    () => new Set(knownVarKeys),
+    [knownVarKeys]
+  );
 
   const resolvedScope = useMemo(
     () => resolveParametricValues(definition, previewValues),
@@ -146,12 +193,46 @@ export default function ParametricModelEditor({
   const removeVariable = (index: number) => {
     const removed = definition.variables[index];
     const nextVars = definition.variables.filter((_, i) => i !== index);
+    setDraftVarKeys({});
     onChange({ ...definition, variables: nextVars });
     if (removed && removed.key in previewValues) {
       const nextPreview = { ...previewValues };
       delete nextPreview[removed.key];
       onPreviewValuesChange(nextPreview);
     }
+  };
+
+  const commitVariableRename = (index: number, currentKey: string) => {
+    const draft = draftVarKeys[index];
+    setDraftVarKeys((prev) => {
+      if (!(index in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[index];
+      return copy;
+    });
+    if (draft === undefined) return;
+    const nextKey = draft.trim();
+    if (nextKey === currentKey) return;
+    const keyError = validateVariableKey(nextKey, knownVarKeys, currentKey);
+    if (keyError) return;
+
+    const renamed = renameParametricVariable(definition, currentKey, nextKey);
+    if (!renamed.changed) return;
+
+    onChange(renamed.definition);
+    if (currentKey in previewValues) {
+      const nextPreview = { ...previewValues };
+      nextPreview[nextKey] = nextPreview[currentKey];
+      delete nextPreview[currentKey];
+      onPreviewValuesChange(nextPreview);
+    }
+    setDraftVarNumbers((prev) => {
+      if (!(`test:${currentKey}` in prev)) return prev;
+      const copy = { ...prev };
+      delete copy[`test:${currentKey}`];
+      return copy;
+    });
+    onVariableRenamed?.(currentKey, nextKey);
   };
 
   const setTestValue = (variable: ParametricVariable, rawText: string) => {
@@ -270,31 +351,178 @@ export default function ParametricModelEditor({
     }
   };
 
-  const renderMeasureField = (
-    label: string,
-    value: MeasureValue,
+  const insertParameterIntoMeasure = (
+    fieldId: string,
+    currentValue: MeasureValue,
+    paramKey: string,
     onUpdate: (next: MeasureValue) => void
   ) => {
-    const evalRes = evaluateMeasureValue(value, resolvedScope);
+    const currentText = String(currentValue);
+    const sel = measureSelectionsRef.current[fieldId] ?? {
+      start: currentText.length,
+      end: currentText.length,
+    };
+    const start = Math.max(0, Math.min(sel.start, currentText.length));
+    const end = Math.max(start, Math.min(sel.end, currentText.length));
+    const nextText = currentText.slice(0, start) + paramKey + currentText.slice(end);
+    const nextCursor = start + paramKey.length;
+    measureSelectionsRef.current[fieldId] = { start: nextCursor, end: nextCursor };
+    onUpdate(parseMeasureInput(nextText));
+  };
+
+  const renderParameterPicker = (
+    fieldId: string,
+    currentValue: MeasureValue,
+    onUpdate: (next: MeasureValue) => void,
+    repeatIndexVar?: string
+  ) => {
+    if (disabled) return null;
+    const hasItems = definition.variables.length > 0 || Boolean(repeatIndexVar);
+    if (!hasItems) return null;
+    return (
+      <View style={styles.paramPickerBox}>
+        <View style={styles.paramPickerHeader}>
+          <Text style={styles.paramPickerTitle}>Insertar parámetro</Text>
+          <Pressable onPress={() => setFocusedMeasureField(null)}>
+            <Text style={styles.paramPickerClose}>✕</Text>
+          </Pressable>
+        </View>
+        <View style={styles.paramChipRow}>
+          {definition.variables.map((v) => (
+            <Pressable
+              key={v.key}
+              style={styles.paramChip}
+              onPress={() => insertParameterIntoMeasure(fieldId, currentValue, v.key, onUpdate)}
+            >
+              <Text style={styles.paramChipKey}>{v.key}</Text>
+              {v.label && v.label !== v.key ? (
+                <Text style={styles.paramChipLabel}>{v.label}</Text>
+              ) : null}
+            </Pressable>
+          ))}
+          {repeatIndexVar ? (
+            <Pressable
+              key={`__repeat:${repeatIndexVar}`}
+              style={[styles.paramChip, styles.paramChipRepeat]}
+              onPress={() =>
+                insertParameterIntoMeasure(fieldId, currentValue, repeatIndexVar, onUpdate)
+              }
+            >
+              <Text style={styles.paramChipKey}>{repeatIndexVar}</Text>
+              <Text style={styles.paramChipLabel}>índice</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
+    );
+  };
+
+  const renderMeasureField = (
+    fieldId: string,
+    label: string,
+    value: MeasureValue,
+    onUpdate: (next: MeasureValue) => void,
+    repeatIndexVar?: string
+  ) => {
+    const scope = repeatIndexVar
+      ? { ...resolvedScope, [repeatIndexVar]: 0 }
+      : resolvedScope;
+    const evalRes = evaluateMeasureValue(value, scope);
+    const allowedVars = repeatIndexVar
+      ? new Set([...knownVarSet, repeatIndexVar])
+      : knownVarSet;
+    let unknownVarError: string | null = null;
+    if (typeof value === 'string' && value.trim()) {
+      const unknownRes = findUnknownExpressionVariables(value, allowedVars);
+      if (unknownRes.unknown.length > 0) {
+        unknownVarError =
+          unknownRes.unknown.length === 1
+            ? `Parámetro desconocido: ${unknownRes.unknown[0]}`
+            : `Parámetros desconocidos: ${unknownRes.unknown.join(', ')}`;
+      }
+    }
+    const fieldError = unknownVarError ?? evalRes.error;
+    const isFocused = focusedMeasureField === fieldId;
+    const formulaTokens =
+      typeof value === 'string' && value.trim()
+        ? tokenizeFormulaForDisplay(value)
+        : [];
+    const hasVarTokens = formulaTokens.some((t) => t.type === 'ident' && !t.isCall);
     return (
       <View style={[formStyles.field, formStyles.rowItem]}>
         <Text style={styles.subLabel}>{label}</Text>
-        <TextInput
-          style={[
-            formStyles.input,
-            styles.compactInput,
-            evalRes.error ? styles.inputError : undefined,
-            disabled ? formStyles.inputDisabled : undefined,
-          ]}
-          value={String(value)}
-          onChangeText={(txt) => onUpdate(parseMeasureInput(txt))}
-          placeholder="0 o fórmula"
-          editable={!disabled}
-          autoCapitalize="none"
-          autoCorrect={false}
-        />
-        {evalRes.error ? (
-          <Text style={styles.errorText}>{evalRes.error}</Text>
+        {hasVarTokens && !isFocused ? (
+          <Pressable
+            style={[
+              formStyles.input,
+              styles.compactInput,
+              styles.formulaInputBox,
+              fieldError ? styles.inputError : undefined,
+              disabled ? formStyles.inputDisabled : undefined,
+            ]}
+            onPress={() => {
+              if (!disabled) setFocusedMeasureField(fieldId);
+            }}
+            disabled={disabled}
+          >
+            {formulaTokens.map((tok, idx) => {
+              if (tok.type === 'ident' && !tok.isCall) {
+                const isKnown = allowedVars.has(tok.value);
+                const isRepeatVar = repeatIndexVar === tok.value;
+                return (
+                  <View
+                    key={idx}
+                    style={[
+                      styles.formulaVarChip,
+                      isRepeatVar && styles.formulaVarChipRepeat,
+                      !isKnown && styles.formulaVarChipUnknown,
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.formulaVarChipText,
+                        isRepeatVar && styles.formulaVarChipTextRepeat,
+                        !isKnown && styles.formulaVarChipTextUnknown,
+                      ]}
+                    >
+                      {tok.value}
+                    </Text>
+                  </View>
+                );
+              }
+              const trimmed = tok.value.trim();
+              if (!trimmed) return null;
+              return (
+                <Text key={idx} style={styles.formulaPlainText}>
+                  {trimmed}
+                </Text>
+              );
+            })}
+          </Pressable>
+        ) : (
+          <TextInput
+            style={[
+              formStyles.input,
+              styles.compactInput,
+              isFocused ? styles.inputFocused : undefined,
+              fieldError ? styles.inputError : undefined,
+              disabled ? formStyles.inputDisabled : undefined,
+            ]}
+            value={String(value)}
+            onChangeText={(txt) => onUpdate(parseMeasureInput(txt))}
+            onFocus={() => setFocusedMeasureField(fieldId)}
+            onSelectionChange={(e) => {
+              measureSelectionsRef.current[fieldId] = e.nativeEvent.selection;
+            }}
+            autoFocus={isFocused && hasVarTokens}
+            placeholder="0 o fórmula"
+            editable={!disabled}
+            autoCapitalize="none"
+            autoCorrect={false}
+          />
+        )}
+        {fieldError ? (
+          <Text style={styles.errorText}>{fieldError}</Text>
         ) : (
           <Text style={styles.evalBadge}>
             = {Math.round((evalRes.value ?? 0) * 100) / 100} {definition.units}
@@ -357,15 +585,32 @@ export default function ParametricModelEditor({
         ) : (
           definition.variables.map((v, idx) => {
             const varError = validation.variableErrors[v.key];
+            const draftKey = draftVarKeys[idx];
+            const draftKeyError =
+              draftKey !== undefined
+                ? validateVariableKey(draftKey, knownVarKeys, v.key)
+                : null;
             return (
               <View key={idx} style={styles.card}>
                 <View style={styles.cardTopRow}>
                   <View style={[formStyles.rowItem]}>
                     <Text style={styles.subLabel}>Clave (fórmula)</Text>
                     <TextInput
-                      style={[formStyles.input, styles.compactInput, disabled && formStyles.inputDisabled]}
-                      value={v.key}
-                      onChangeText={(txt) => updateVariable(idx, { key: txt.replace(/\s+/g, '_') })}
+                      style={[
+                        formStyles.input,
+                        styles.compactInput,
+                        draftKeyError ? styles.inputError : undefined,
+                        disabled && formStyles.inputDisabled,
+                      ]}
+                      value={draftKey ?? v.key}
+                      onChangeText={(txt) =>
+                        setDraftVarKeys((prev) => ({
+                          ...prev,
+                          [idx]: txt.replace(/\s+/g, '_'),
+                        }))
+                      }
+                      onBlur={() => commitVariableRename(idx, v.key)}
+                      onSubmitEditing={() => commitVariableRename(idx, v.key)}
                       autoCapitalize="none"
                       autoCorrect={false}
                       editable={!disabled}
@@ -473,6 +718,7 @@ export default function ParametricModelEditor({
                   </View>
                 </View>
 
+                {draftKeyError && <Text style={styles.errorText}>{draftKeyError}</Text>}
                 {varError && <Text style={styles.errorText}>{varError}</Text>}
               </View>
             );
@@ -618,29 +864,95 @@ export default function ParametricModelEditor({
 
                   <Text style={styles.groupHeading}>Dimensiones ({definition.units})</Text>
                   <View style={formStyles.row}>
-                    {renderMeasureField('Ancho (X)', board.size.width, (val) =>
-                      updateBoard(board.id, { size: { ...board.size, width: val } })
+                    {renderMeasureField(
+                      `${board.id}:size.width`,
+                      'Ancho (X)',
+                      board.size.width,
+                      (val) => updateBoard(board.id, { size: { ...board.size, width: val } }),
+                      board.repeat ? (board.repeat.indexVar?.trim() || 'i') : undefined
                     )}
-                    {renderMeasureField('Alto (Y)', board.size.height, (val) =>
-                      updateBoard(board.id, { size: { ...board.size, height: val } })
+                    {renderMeasureField(
+                      `${board.id}:size.height`,
+                      'Alto (Y)',
+                      board.size.height,
+                      (val) => updateBoard(board.id, { size: { ...board.size, height: val } }),
+                      board.repeat ? (board.repeat.indexVar?.trim() || 'i') : undefined
                     )}
-                    {renderMeasureField('Prof. (Z)', board.size.depth, (val) =>
-                      updateBoard(board.id, { size: { ...board.size, depth: val } })
+                    {renderMeasureField(
+                      `${board.id}:size.depth`,
+                      'Prof. (Z)',
+                      board.size.depth,
+                      (val) => updateBoard(board.id, { size: { ...board.size, depth: val } }),
+                      board.repeat ? (board.repeat.indexVar?.trim() || 'i') : undefined
                     )}
                   </View>
+                  {focusedMeasureField === `${board.id}:size.width` &&
+                    renderParameterPicker(
+                      `${board.id}:size.width`,
+                      board.size.width,
+                      (val) => updateBoard(board.id, { size: { ...board.size, width: val } }),
+                      board.repeat ? (board.repeat.indexVar?.trim() || 'i') : undefined
+                    )}
+                  {focusedMeasureField === `${board.id}:size.height` &&
+                    renderParameterPicker(
+                      `${board.id}:size.height`,
+                      board.size.height,
+                      (val) => updateBoard(board.id, { size: { ...board.size, height: val } }),
+                      board.repeat ? (board.repeat.indexVar?.trim() || 'i') : undefined
+                    )}
+                  {focusedMeasureField === `${board.id}:size.depth` &&
+                    renderParameterPicker(
+                      `${board.id}:size.depth`,
+                      board.size.depth,
+                      (val) => updateBoard(board.id, { size: { ...board.size, depth: val } }),
+                      board.repeat ? (board.repeat.indexVar?.trim() || 'i') : undefined
+                    )}
 
                   <Text style={styles.groupHeading}>Posición desde [0,0,0] ({definition.units})</Text>
                   <View style={formStyles.row}>
-                    {renderMeasureField('Pos X', board.position.x, (val) =>
-                      updateBoard(board.id, { position: { ...board.position, x: val } })
+                    {renderMeasureField(
+                      `${board.id}:pos.x`,
+                      'Pos X',
+                      board.position.x,
+                      (val) => updateBoard(board.id, { position: { ...board.position, x: val } }),
+                      board.repeat ? (board.repeat.indexVar?.trim() || 'i') : undefined
                     )}
-                    {renderMeasureField('Pos Y', board.position.y, (val) =>
-                      updateBoard(board.id, { position: { ...board.position, y: val } })
+                    {renderMeasureField(
+                      `${board.id}:pos.y`,
+                      'Pos Y',
+                      board.position.y,
+                      (val) => updateBoard(board.id, { position: { ...board.position, y: val } }),
+                      board.repeat ? (board.repeat.indexVar?.trim() || 'i') : undefined
                     )}
-                    {renderMeasureField('Pos Z', board.position.z, (val) =>
-                      updateBoard(board.id, { position: { ...board.position, z: val } })
+                    {renderMeasureField(
+                      `${board.id}:pos.z`,
+                      'Pos Z',
+                      board.position.z,
+                      (val) => updateBoard(board.id, { position: { ...board.position, z: val } }),
+                      board.repeat ? (board.repeat.indexVar?.trim() || 'i') : undefined
                     )}
                   </View>
+                  {focusedMeasureField === `${board.id}:pos.x` &&
+                    renderParameterPicker(
+                      `${board.id}:pos.x`,
+                      board.position.x,
+                      (val) => updateBoard(board.id, { position: { ...board.position, x: val } }),
+                      board.repeat ? (board.repeat.indexVar?.trim() || 'i') : undefined
+                    )}
+                  {focusedMeasureField === `${board.id}:pos.y` &&
+                    renderParameterPicker(
+                      `${board.id}:pos.y`,
+                      board.position.y,
+                      (val) => updateBoard(board.id, { position: { ...board.position, y: val } }),
+                      board.repeat ? (board.repeat.indexVar?.trim() || 'i') : undefined
+                    )}
+                  {focusedMeasureField === `${board.id}:pos.z` &&
+                    renderParameterPicker(
+                      `${board.id}:pos.z`,
+                      board.position.z,
+                      (val) => updateBoard(board.id, { position: { ...board.position, z: val } }),
+                      board.repeat ? (board.repeat.indexVar?.trim() || 'i') : undefined
+                    )}
 
                   <View style={formStyles.field}>
                     <Text style={styles.subLabel}>Slot de material</Text>
@@ -837,8 +1149,103 @@ const styles = StyleSheet.create({
     fontSize: 13,
     backgroundColor: COLORS.surface,
   },
+  inputFocused: {
+    borderColor: COLORS.primary,
+  },
   inputError: {
     borderColor: COLORS.dangerStrong,
+  },
+  paramPickerBox: {
+    backgroundColor: COLORS.surface,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    borderRadius: RADII.sm,
+    padding: 8,
+    gap: 6,
+  },
+  paramPickerHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  paramPickerTitle: {
+    fontSize: 11,
+    fontWeight: '600',
+    color: COLORS.textMuted,
+  },
+  paramPickerClose: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.textMuted,
+    paddingHorizontal: 4,
+  },
+  paramChipRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
+  paramChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: RADII.sm,
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+  },
+  paramChipRepeat: {
+    backgroundColor: COLORS.surfaceAlt,
+    borderColor: COLORS.border,
+  },
+  paramChipKey: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  paramChipLabel: {
+    fontSize: 11,
+    color: COLORS.textMuted,
+  },
+  formulaInputBox: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 3,
+    paddingVertical: 6,
+  },
+  formulaVarChip: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: RADII.sm,
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.primaryBorder,
+  },
+  formulaVarChipRepeat: {
+    backgroundColor: COLORS.surfaceAlt,
+    borderColor: COLORS.border,
+  },
+  formulaVarChipUnknown: {
+    backgroundColor: COLORS.errorSoft,
+    borderColor: COLORS.errorBorder,
+  },
+  formulaVarChipText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.primary,
+  },
+  formulaVarChipTextRepeat: {
+    color: COLORS.textHeading,
+  },
+  formulaVarChipTextUnknown: {
+    color: COLORS.dangerText,
+  },
+  formulaPlainText: {
+    fontSize: 13,
+    fontWeight: '500',
+    color: COLORS.text,
   },
   evalBadge: {
     fontSize: 11,

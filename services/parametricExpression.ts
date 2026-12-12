@@ -424,6 +424,66 @@ export function evaluateMeasureValue(
   }
 }
 
+export function isReservedExpressionFunction(name: string): boolean {
+  return Object.prototype.hasOwnProperty.call(ALLOWED_FUNCTIONS, name);
+}
+
+export function renameExpressionVariable(
+  expr: string,
+  oldName: string,
+  newName: string
+): { result: string; changed: boolean; error?: string } {
+  if (typeof expr !== 'string') {
+    return { result: '', changed: false, error: 'La expresión debe ser texto.' };
+  }
+  if (!oldName || !newName || oldName === newName || !expr.trim()) {
+    return { result: expr, changed: false };
+  }
+
+  const tokenized = tokenize(expr);
+  if (tokenized.error || !tokenized.tokens) {
+    return { result: expr, changed: false, error: tokenized.error ?? 'Error al tokenizar la expresión.' };
+  }
+
+  const tokens = tokenized.tokens;
+  let out = '';
+  let cursor = 0;
+  let changed = false;
+
+  for (let i = 0; i < tokens.length; i++) {
+    const tok = tokens[i];
+    if (tok.type === 'ident' && tok.value === oldName && tokens[i + 1]?.type !== 'lparen') {
+      out += expr.slice(cursor, tok.pos) + newName;
+      cursor = tok.pos + tok.value.length;
+      changed = true;
+    }
+  }
+
+  if (!changed) {
+    return { result: expr, changed: false };
+  }
+  out += expr.slice(cursor);
+  return { result: out, changed: true };
+}
+
+export function findUnknownExpressionVariables(
+  expr: string,
+  knownVars: Set<string>
+): { unknown: string[]; error?: string } {
+  const parsed = parseExpression(expr);
+  if (parsed.error || !parsed.ast) {
+    return { unknown: [], error: parsed.error ?? 'Expresión inválida.' };
+  }
+  const used = collectAstVariables(parsed.ast);
+  const unknown: string[] = [];
+  for (const name of used) {
+    if (!knownVars.has(name)) {
+      unknown.push(name);
+    }
+  }
+  return { unknown };
+}
+
 export function evaluateConditionExpression(
   expr: string,
   vars: Record<string, number>
