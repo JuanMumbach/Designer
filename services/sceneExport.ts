@@ -354,6 +354,30 @@ async function applyMaterialOverrides(
   await Promise.all(tasks);
 }
 
+function computeCountertopGroundingOffsetY(root: THREE.Object3D): number {
+  root.updateMatrix();
+  root.updateWorldMatrix(true, true);
+  const invRootWorld = root.matrixWorld.clone().invert();
+  const childToParent = new THREE.Matrix4();
+  const totalBox = new THREE.Box3();
+  const meshBox = new THREE.Box3();
+
+  root.traverse((child) => {
+    if (!(child instanceof THREE.Mesh) || !child.geometry) return;
+    if (!child.geometry.boundingBox) child.geometry.computeBoundingBox();
+    if (!child.geometry.boundingBox || child.geometry.boundingBox.isEmpty()) return;
+    childToParent.multiplyMatrices(invRootWorld, child.matrixWorld);
+    childToParent.premultiply(root.matrix);
+    meshBox.copy(child.geometry.boundingBox).applyMatrix4(childToParent);
+    totalBox.union(meshBox);
+  });
+
+  if (!totalBox.isEmpty() && Number.isFinite(totalBox.min.y)) {
+    return -totalBox.min.y;
+  }
+  return 0;
+}
+
 async function addFurnitureToScene(
   scene: THREE.Scene,
   designObjects: DesignObject[],
@@ -484,10 +508,21 @@ async function addFurnitureToScene(
 
         modelGroup.rotation.set(0, -Math.PI / 2, 0);
         modelGroup.scale.set(uniformGlbScale, uniformGlbScale, uniformGlbScale);
-        container.add(modelGroup);
+
+        let glbParent = container;
+        if (obj.objectProperties?.movingBehaviour === 'countertop') {
+          const groundingOffsetY = computeCountertopGroundingOffsetY(modelGroup);
+          if (groundingOffsetY !== 0) {
+            const groundedGroup = new THREE.Group();
+            groundedGroup.position.set(0, groundingOffsetY, 0);
+            container.add(groundedGroup);
+            glbParent = groundedGroup;
+          }
+        }
+        glbParent.add(modelGroup);
 
         for (const variant of additiveMeshes) {
-          await exportAdditiveVariant(variant, container, container, obj.dimensions);
+          await exportAdditiveVariant(variant, glbParent, container, obj.dimensions);
         }
 
         await applyMaterialOverrides(modelGroup, obj.materialOverrides, materialDataById, maps, globalMaterials, slotTypes, typeToDesignSlot, obj.dimensions);
