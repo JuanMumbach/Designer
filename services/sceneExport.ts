@@ -318,9 +318,9 @@ async function applyMaterialOverrides(
           .then((texture) => {
             texture.wrapS = THREE.RepeatWrapping;
             texture.wrapT = THREE.RepeatWrapping;
+            texture.colorSpace = THREE.SRGBColorSpace;
 
             if (isParametric) {
-              texture.colorSpace = THREE.SRGBColorSpace;
               const [repeatU, repeatV] = computeMeterUvTextureRepeat(
                 override,
                 texture.image?.width,
@@ -340,6 +340,9 @@ async function applyMaterialOverrides(
             }
 
             const newMat = (child.material as THREE.MeshStandardMaterial).clone();
+            if (newMat.color instanceof THREE.Color) {
+              newMat.color.set('#ffffff');
+            }
             newMat.map = texture;
             newMat.needsUpdate = true;
             child.material = newMat;

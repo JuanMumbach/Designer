@@ -600,8 +600,8 @@ function AdditiveVariantMesh({
                     if (currentVersion !== applyVersionRef.current) return;
                     texture.wrapS = THREE.RepeatWrapping;
                     texture.wrapT = THREE.RepeatWrapping;
+                    texture.colorSpace = THREE.SRGBColorSpace;
                     if (isParametric) {
-                        texture.colorSpace = THREE.SRGBColorSpace;
                         const [repeatU, repeatV] = computeMeterUvTextureRepeat(
                             override,
                             texture.image?.width,
@@ -615,6 +615,9 @@ function AdditiveVariantMesh({
                         );
                     }
                     const newMat = orig.clone() as THREE.MeshStandardMaterial;
+                    if (newMat.color instanceof THREE.Color) {
+                        newMat.color.set('#ffffff');
+                    }
                     newMat.map = texture;
                     newMat.needsUpdate = true;
                     child.material = newMat;
@@ -1521,9 +1524,9 @@ export function DesignObject3D({
                 const newMat = baseMat.clone();
                 texture.wrapS = THREE.RepeatWrapping;
                 texture.wrapT = THREE.RepeatWrapping;
+                texture.colorSpace = THREE.SRGBColorSpace;
 
                 if (isParametric) {
-                  texture.colorSpace = THREE.SRGBColorSpace;
                   const [repeatU, repeatV] = computeMeterUvTextureRepeat(
                     override,
                     texture.image?.width,
@@ -1542,6 +1545,9 @@ export function DesignObject3D({
                   );
                 }
 
+                if (newMat.color instanceof THREE.Color) {
+                  newMat.color.set('#ffffff');
+                }
                 newMat.map = texture;
                 newMat.needsUpdate = true;
                 child.material = newMat;
