@@ -801,4 +801,81 @@ assert.equal(invGlbBaseParamReplace.parts.length, 1);
 assert.equal(invGlbBaseParamReplace.parts[0].widthMm, 800);
 assert.equal(invGlbBaseParamReplace.parts[0].heightMm, 700);
 
+console.log('Testing getClonedFromVariantId, getImportablePreviousVariants & checkVariantPartsCompatibility...');
+assert.equal(variants.getClonedFromVariantId('group:handles;clonedFrom:abc-123'), 'abc-123');
+assert.equal(variants.getClonedFromVariantId('group:handles;label:Tiradores'), null);
+
+const multiVersionVariants = [
+  {
+    id: 'v1-handle',
+    objectId: 'obj-1',
+    version: 1,
+    name: 'Barral',
+    mode: 'additive',
+    fileURL: 'https://storage/handle.glb',
+    variantProperties: 'group:handles',
+  },
+  {
+    id: 'v1-legs',
+    objectId: 'obj-1',
+    version: 1,
+    name: 'Patas',
+    mode: 'additive',
+    fileURL: 'https://storage/legs.glb',
+    variantProperties: 'group:legs',
+  },
+  {
+    id: 'v2-door',
+    objectId: 'obj-1',
+    version: 2,
+    name: 'Puerta Vidrio',
+    mode: 'replace',
+    fileURL: 'https://storage/door.glb',
+    variantProperties: 'group:doors',
+  },
+  {
+    id: 'v3-handle-clone',
+    objectId: 'obj-1',
+    version: 3,
+    name: 'Barral Renombrado',
+    mode: 'additive',
+    fileURL: 'https://storage/handle.glb',
+    variantProperties: 'group:handles;clonedFrom:v1-handle',
+  },
+];
+
+const currentV3Variants = multiVersionVariants.filter((v) => v.version === 3);
+const importableForV3 = variants.getImportablePreviousVariants(
+  multiVersionVariants,
+  3,
+  currentV3Variants
+);
+assert.equal(importableForV3.length, 2);
+assert.equal(importableForV3[0].id, 'v2-door');
+assert.equal(importableForV3[1].id, 'v1-legs');
+
+const compatOk = variants.checkVariantPartsCompatibility(
+  {
+    materialPartsDelta: {
+      replace: [{ targetPartId: 'door-panel', heightDeltaMm: -10 }],
+      remove: ['standard-handle'],
+    },
+  },
+  [{ id: 'door-panel' }, { id: 'standard-handle' }]
+);
+assert.equal(compatOk.compatible, true);
+assert.deepEqual(compatOk.missingPartIds, []);
+
+const compatWarn = variants.checkVariantPartsCompatibility(
+  {
+    materialPartsDelta: {
+      replace: [{ targetPartId: 'renamed-door', heightDeltaMm: -10 }],
+      remove: ['deleted-part'],
+    },
+  },
+  [{ id: 'door-panel' }]
+);
+assert.equal(compatWarn.compatible, false);
+assert.deepEqual(compatWarn.missingPartIds, ['renamed-door', 'deleted-part']);
+
 console.log('All Object Variant & Accessory System tests passed successfully!');

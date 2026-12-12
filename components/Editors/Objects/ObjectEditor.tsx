@@ -1329,6 +1329,8 @@ export default function ObjectEditor({
       return isEdit && objectId ? (
         <ObjectVariantsSection
           objectId={objectId}
+          creatorId={initial?.creatorId}
+          currentMaterialParts={variantBaseParts}
           disabled={inputsDisabled}
           reloadKey={variantsReloadKey}
           onPreviewVariantsChange={onPreviewVariantsChange}

@@ -204,6 +204,7 @@ All AppRole endpoints are restricted to app admins. `name` is max 16 chars. You 
 | GET | `/api/ObjectVariants/object/{objectId}` | — | List all variants of an object (all versions) |
 | GET | `/api/ObjectVariants/{id}` | — | Get variant by ID |
 | POST | `/api/ObjectVariants/{objectId}/{version}` | `{ name, mode, fileUrl, creatorId, variantProperties, thumbnailURL?, materialPartsDelta?, budgetEntriesDelta? }` | Create variant for an object version |
+| POST | `/api/ObjectVariants/{objectId}/{version}/import` | `{ variantIds, preserveDefaults?, creatorId }` | Clone selected variants from previous versions into target version (records `clonedFrom:<sourceId>` and optionally remaps `default-variants`) |
 | PUT | `/api/ObjectVariants/{id}` | `{ name?, mode?, fileUrl?, thumbnailURL?, variantProperties?, materialPartsDelta?, budgetEntriesDelta? }` | Update variant |
 | DELETE | `/api/ObjectVariants/{id}` | — | Delete variant |
 

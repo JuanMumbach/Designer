@@ -10,12 +10,17 @@ import {
 import { COLORS, RADII } from '../../../constants/theme';
 import {
   deleteObjectVariant,
+  fetchAllObjectVariants,
   fetchObjectVariants,
   fetchObjectVersion,
+  importObjectVariants,
   updateObjectVersion,
 } from '../../../services/api';
+import { MaterialPart } from '../../../services/materialParts';
 import {
+  checkVariantPartsCompatibility,
   compareVariantGroups,
+  getImportablePreviousVariants,
   getVariantHandleTypeKey,
   isVariantParametric,
   ObjectVariant,
@@ -28,6 +33,8 @@ import { serializeObjectProperties } from '../../../services/useFurnitureModels'
 
 interface ObjectVariantsSectionProps {
   objectId: string;
+  creatorId?: string;
+  currentMaterialParts?: MaterialPart[];
   disabled?: boolean;
   reloadKey?: number;
   onPreviewVariantsChange?: (variants: ObjectVariant[]) => void;
@@ -43,15 +50,22 @@ interface VariantGroupItem {
 
 export default function ObjectVariantsSection({
   objectId,
+  creatorId,
+  currentMaterialParts = [],
   disabled,
   reloadKey,
   onPreviewVariantsChange,
   onEditVariant,
 }: ObjectVariantsSectionProps) {
   const [version, setVersion] = useState<number | null>(null);
+  const [versionCreatorId, setVersionCreatorId] = useState<string>('');
   const [versionProperties, setVersionProperties] = useState<string>('');
   const [variants, setVariants] = useState<ObjectVariant[]>([]);
+  const [allVariants, setAllVariants] = useState<ObjectVariant[]>([]);
   const [selectedVariants, setSelectedVariants] = useState<Record<string, string | null>>({});
+  const [previewCandidate, setPreviewCandidate] = useState<ObjectVariant | null>(null);
+  const [previousExpanded, setPreviousExpanded] = useState(false);
+  const [importingIds, setImportingIds] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
 
   const loadData = useCallback(async () => {
@@ -59,6 +73,7 @@ export default function ObjectVariantsSection({
     try {
       const verData = await fetchObjectVersion(objectId);
       setVersion(verData.version);
+      setVersionCreatorId(verData.creatorId || '');
       let rawProps = '';
       if (typeof verData.objectProperties === 'string') {
         rawProps = verData.objectProperties;
@@ -68,8 +83,19 @@ export default function ObjectVariantsSection({
       setVersionProperties(rawProps);
       const varList = await fetchObjectVariants(objectId, verData.version);
       setVariants(varList);
+      if (verData.version > 1) {
+        try {
+          const allList = await fetchAllObjectVariants(objectId);
+          setAllVariants(allList);
+        } catch {
+          setAllVariants([]);
+        }
+      } else {
+        setAllVariants([]);
+      }
     } catch {
       setVariants([]);
+      setAllVariants([]);
     } finally {
       setLoading(false);
     }
@@ -84,17 +110,76 @@ export default function ObjectVariantsSection({
     [versionProperties]
   );
 
-  const activePreviewVariants = React.useMemo(
-    () => resolveActiveVariants(variants, defaultVariants, selectedVariants),
-    [variants, defaultVariants, selectedVariants]
+  const importableCandidates = React.useMemo(
+    () =>
+      version && version > 1
+        ? getImportablePreviousVariants(allVariants, version, variants)
+        : [],
+    [allVariants, version, variants]
   );
+
+  useEffect(() => {
+    if (
+      previewCandidate &&
+      !importableCandidates.some((c) => c.id === previewCandidate.id)
+    ) {
+      setPreviewCandidate(null);
+    }
+  }, [importableCandidates, previewCandidate]);
+
+  const activePreviewVariants = React.useMemo(() => {
+    const resolved = resolveActiveVariants(variants, defaultVariants, selectedVariants);
+    if (!previewCandidate) return resolved;
+    const candidateGroup =
+      parseVariantProperties(previewCandidate.variantProperties).group || 'default';
+    const withoutSameGroup = resolved.filter(
+      (v) => (parseVariantProperties(v.variantProperties).group || 'default') !== candidateGroup
+    );
+    return [...withoutSameGroup, previewCandidate];
+  }, [variants, defaultVariants, selectedVariants, previewCandidate]);
 
   useEffect(() => {
     onPreviewVariantsChange?.(activePreviewVariants);
   }, [activePreviewVariants, onPreviewVariantsChange]);
 
   const handleSelectPreviewVariant = (groupName: string, variantId: string | null) => {
+    setPreviewCandidate(null);
     setSelectedVariants((prev) => ({ ...prev, [groupName]: variantId }));
+  };
+
+  const handleImportVariants = async (idsToImport: string[]) => {
+    if (!version || idsToImport.length === 0) return;
+    const effectiveCreatorId = creatorId || versionCreatorId;
+    if (!effectiveCreatorId) {
+      Alert.alert('Error', 'No se pudo identificar el usuario para importar variantes.');
+      return;
+    }
+
+    setImportingIds((prev) => {
+      const next = new Set(prev);
+      idsToImport.forEach((id) => next.add(id));
+      return next;
+    });
+
+    try {
+      await importObjectVariants(objectId, version, {
+        variantIds: idsToImport,
+        preserveDefaults: true,
+        creatorId: effectiveCreatorId,
+      });
+      if (previewCandidate && idsToImport.includes(previewCandidate.id)) {
+        setPreviewCandidate(null);
+      }
+      await loadData();
+    } catch {
+      Alert.alert('Error', 'No se pudieron importar las variantes seleccionadas.');
+    } finally {
+      setImportingIds((prev) => {
+        const next = new Set(prev);
+        idsToImport.forEach((id) => next.delete(id));
+        return next;
+      });
+    }
   };
 
   const groups: VariantGroupItem[] = React.useMemo(() => {
@@ -363,6 +448,123 @@ export default function ObjectVariantsSection({
         })
       )}
 
+      {!loading && importableCandidates.length > 0 && (
+        <View style={styles.previousSection}>
+          <Pressable
+            style={styles.previousHeader}
+            onPress={() => setPreviousExpanded((prev) => !prev)}
+          >
+            <View style={styles.previousHeaderLeft}>
+              <Text style={styles.previousTitle}>
+                Disponibles de versiones anteriores ({importableCandidates.length})
+              </Text>
+              <Text style={styles.previousSubtitle}>
+                Previsualizá variantes de versiones previas sobre la geometría actual e importalas sin duplicar archivos.
+              </Text>
+            </View>
+            <Text style={styles.previousToggle}>
+              {previousExpanded ? 'Ocultar ▲' : 'Mostrar ▼'}
+            </Text>
+          </Pressable>
+
+          {previousExpanded && (
+            <View style={styles.previousBody}>
+              <View style={styles.previousBulkRow}>
+                <Pressable
+                  style={[
+                    styles.importAllBtn,
+                    (disabled || importingIds.size > 0) && styles.addBtnDisabled,
+                  ]}
+                  disabled={disabled || importingIds.size > 0}
+                  onPress={() =>
+                    handleImportVariants(importableCandidates.map((c) => c.id))
+                  }
+                >
+                  <Text style={styles.importAllBtnText}>
+                    {importingIds.size > 0 ? 'Importando...' : 'Habilitar todas'}
+                  </Text>
+                </Pressable>
+              </View>
+
+              <View style={styles.variantList}>
+                {importableCandidates.map((cand) => {
+                  const isPreviewed = previewCandidate?.id === cand.id;
+                  const isImporting = importingIds.has(cand.id);
+                  const parsed = parseVariantProperties(cand.variantProperties);
+                  const compat = checkVariantPartsCompatibility(cand, currentMaterialParts);
+
+                  return (
+                    <View key={cand.id} style={styles.variantItem}>
+                      <View style={styles.variantItemHeader}>
+                        <View style={styles.variantTitleRow}>
+                          <Text style={styles.variantName}>{cand.name}</Text>
+                          <View style={styles.versionBadge}>
+                            <Text style={styles.versionBadgeText}>v{cand.version}</Text>
+                          </View>
+                          <View
+                            style={[
+                              styles.modeBadge,
+                              cand.mode === 'replace'
+                                ? styles.modeBadgeReplace
+                                : styles.modeBadgeAdditive,
+                            ]}
+                          >
+                            <Text style={styles.modeBadgeText}>
+                              {cand.mode === 'replace' ? 'Reemplazo' : '+ Aditiva'}
+                            </Text>
+                          </View>
+                          <Text style={styles.groupIdBadge}>
+                            grupo: {parsed.group || 'default'}
+                          </Text>
+                          {!compat.compatible && (
+                            <View style={styles.warningBadge}>
+                              <Text style={styles.warningBadgeText}>
+                                ⚠ Piezas no encontradas ({compat.missingPartIds.length})
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+                        <View style={styles.variantActions}>
+                          <Pressable
+                            style={styles.actionBtn}
+                            onPress={() =>
+                              setPreviewCandidate((prev) =>
+                                prev?.id === cand.id ? null : cand
+                              )
+                            }
+                          >
+                            <Text style={styles.actionBtnText}>
+                              {isPreviewed ? 'Viendo' : 'Vista previa'}
+                            </Text>
+                          </Pressable>
+                          <Pressable
+                            style={[
+                              styles.enableBtn,
+                              (disabled || isImporting) && styles.addBtnDisabled,
+                            ]}
+                            disabled={disabled || isImporting}
+                            onPress={() => handleImportVariants([cand.id])}
+                          >
+                            <Text style={styles.enableBtnText}>
+                              {isImporting ? 'Habilitando...' : 'Habilitar en esta versión'}
+                            </Text>
+                          </Pressable>
+                        </View>
+                      </View>
+                      {!compat.compatible && (
+                        <Text style={styles.warningDetailText} numberOfLines={2}>
+                          Referencias faltantes en despiece actual: {compat.missingPartIds.join(', ')}
+                        </Text>
+                      )}
+                    </View>
+                  );
+                })}
+              </View>
+            </View>
+          )}
+        </View>
+      )}
+
     </View>
   );
 }
@@ -578,6 +780,97 @@ const styles = StyleSheet.create({
   fileUrlText: {
     fontSize: 11,
     color: COLORS.textMuted,
+  },
+  previousSection: {
+    backgroundColor: COLORS.bgAlt,
+    borderRadius: RADII.md,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    padding: 14,
+    gap: 12,
+  },
+  previousHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 12,
+  },
+  previousHeaderLeft: {
+    flex: 1,
+  },
+  previousTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: COLORS.textHeading,
+  },
+  previousSubtitle: {
+    fontSize: 12,
+    color: COLORS.textMuted,
+    marginTop: 2,
+  },
+  previousToggle: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.primary,
+  },
+  previousBody: {
+    gap: 10,
+  },
+  previousBulkRow: {
+    flexDirection: 'row',
+    justifyContent: 'flex-end',
+  },
+  importAllBtn: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: RADII.sm,
+    backgroundColor: COLORS.primary,
+  },
+  importAllBtnText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: COLORS.white,
+  },
+  versionBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: RADII.sm,
+    backgroundColor: COLORS.surfaceAlt,
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
+  },
+  versionBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: COLORS.textHeading,
+  },
+  warningBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: RADII.sm,
+    backgroundColor: 'rgba(245, 158, 11, 0.18)',
+  },
+  warningBadgeText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#b45309',
+  },
+  warningDetailText: {
+    fontSize: 11,
+    color: '#b45309',
+  },
+  enableBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: RADII.sm,
+    backgroundColor: COLORS.primarySoft,
+    borderWidth: 1,
+    borderColor: COLORS.primary,
+  },
+  enableBtnText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: COLORS.primary,
   },
   modalOverlay: {
     flex: 1,

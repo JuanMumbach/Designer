@@ -557,6 +557,38 @@ export async function fetchObjectVariants(objectId: string, version: number): Pr
   return response.json();
 }
 
+export async function fetchAllObjectVariants(objectId: string): Promise<import('./variants').ObjectVariant[]> {
+  const response = await apiFetch(`/api/ObjectVariants/object/${objectId}`);
+  if (!response.ok) {
+    throw new Error(`Failed to fetch all object variants: ${response.status}`);
+  }
+  return response.json();
+}
+
+export async function importObjectVariants(
+  objectId: string,
+  version: number,
+  body: {
+    variantIds: string[];
+    preserveDefaults?: boolean;
+    creatorId: string;
+  }
+): Promise<import('./variants').ObjectVariant[]> {
+  const response = await apiFetch(`/api/ObjectVariants/${objectId}/${version}/import`, {
+    method: 'POST',
+    body: JSON.stringify({
+      variantIds: body.variantIds,
+      preserveDefaults: body.preserveDefaults ?? true,
+      creatorId: body.creatorId,
+    }),
+  });
+  if (!response.ok) {
+    const errorText = await response.text();
+    throw new Error(errorText || `Failed to import object variants: ${response.status}`);
+  }
+  return response.json();
+}
+
 export async function createObjectVariant(
   objectId: string,
   version: number,

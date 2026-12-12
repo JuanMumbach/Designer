@@ -1013,3 +1013,82 @@ export function resolveEffectiveModuleInventory(
 
   return { parts, entries, activeVariants };
 }
+
+export function getClonedFromVariantId(
+  variantProperties: string | undefined | null
+): string | null {
+  if (!variantProperties) return null;
+  const parsed = parseVariantProperties(variantProperties);
+  const rawVal = parsed.raw?.['clonedfrom'] ?? parsed.raw?.['clonedFrom'];
+  if (!rawVal || !rawVal.trim()) return null;
+  return rawVal.trim().toLowerCase();
+}
+
+export function getImportablePreviousVariants(
+  allVariants: ObjectVariant[],
+  currentVersion: number,
+  currentVariants: ObjectVariant[]
+): ObjectVariant[] {
+  if (!allVariants || allVariants.length === 0 || currentVersion <= 1) {
+    return [];
+  }
+
+  const importedSourceIds = new Set<string>();
+  for (const v of currentVariants) {
+    const clonedFrom = getClonedFromVariantId(v.variantProperties);
+    if (clonedFrom) {
+      importedSourceIds.add(clonedFrom);
+    }
+  }
+
+  return allVariants
+    .filter(
+      (v) =>
+        v.version < currentVersion &&
+        !importedSourceIds.has(v.id.toLowerCase())
+    )
+    .sort((a, b) => {
+      if (b.version !== a.version) return b.version - a.version;
+      return a.name.localeCompare(b.name);
+    });
+}
+
+export interface VariantPartsCompatibility {
+  compatible: boolean;
+  missingPartIds: string[];
+}
+
+export function checkVariantPartsCompatibility(
+  variant: Pick<ObjectVariant, 'materialPartsDelta'>,
+  currentParts: Pick<MaterialPart, 'id'>[]
+): VariantPartsCompatibility {
+  const delta = variant.materialPartsDelta;
+  if (!delta) {
+    return { compatible: true, missingPartIds: [] };
+  }
+
+  const existingIds = new Set(currentParts.map((p) => p.id));
+  const missingSet = new Set<string>();
+
+  if (delta.replace) {
+    for (const override of delta.replace) {
+      if (override.targetPartId && !existingIds.has(override.targetPartId)) {
+        missingSet.add(override.targetPartId);
+      }
+    }
+  }
+
+  if (delta.remove) {
+    for (const removeId of delta.remove) {
+      if (removeId && !existingIds.has(removeId)) {
+        missingSet.add(removeId);
+      }
+    }
+  }
+
+  const missingPartIds = Array.from(missingSet);
+  return {
+    compatible: missingPartIds.length === 0,
+    missingPartIds,
+  };
+}
