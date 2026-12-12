@@ -51,6 +51,72 @@ export function freeMove(ctx: MoveContext, targetX: number, targetZ: number): Mo
   };
 }
 
+interface WallTransitionResult {
+  newX: number;
+  newZ: number;
+  newRot: number;
+  resetDragPoint: boolean;
+}
+
+function resolveWallTransition(
+  ctx: MoveContext,
+  targetX: number,
+  targetZ: number,
+  mouseX: number,
+  mouseZ: number,
+  wallInset: number = 0
+): WallTransitionResult {
+  const MARGIN = 1;
+  const EPSILON = 0.1;
+  const angle = ctx.objectRotation || 0;
+  const halfWidth = ctx.objectDimensions[0] / 2;
+  const inset = Math.max(0, wallInset);
+
+  let newX = ctx.initialPosition[0];
+  let newZ = ctx.initialPosition[2];
+  let newRot = angle;
+  let resetDragPoint = false;
+
+  if (Math.abs(angle) < EPSILON) {
+    if (ctx.room3d.leftWall && targetX < -MARGIN) {
+      newRot = Math.PI / 2;
+      newX = inset;
+      newZ = Math.max(ctx.objectDimensions[0], Math.min(ctx.room3d.depth, mouseZ + halfWidth));
+      resetDragPoint = true;
+    } else if (ctx.room3d.rightWall && targetX > ctx.room3d.width - ctx.objectDimensions[0] + MARGIN) {
+      newRot = -Math.PI / 2;
+      newX = ctx.room3d.width - inset;
+      newZ = Math.max(0, Math.min(ctx.room3d.depth - ctx.objectDimensions[0], mouseZ - halfWidth));
+      resetDragPoint = true;
+    } else {
+      newX = Math.max(0, Math.min(ctx.room3d.width - ctx.objectDimensions[0], targetX));
+      newZ = inset;
+    }
+  } else if (Math.abs(angle - Math.PI / 2) < EPSILON) {
+    if (targetZ < ctx.objectDimensions[0] - MARGIN) {
+      newRot = 0;
+      newX = 0;
+      newZ = inset;
+      resetDragPoint = true;
+    } else {
+      newZ = Math.max(ctx.objectDimensions[0], Math.min(ctx.room3d.depth, targetZ));
+      newX = inset;
+    }
+  } else if (Math.abs(angle + Math.PI / 2) < EPSILON) {
+    if (targetZ < -MARGIN) {
+      newRot = 0;
+      newX = ctx.room3d.width - ctx.objectDimensions[0];
+      newZ = inset;
+      resetDragPoint = true;
+    } else {
+      newZ = Math.max(0, Math.min(ctx.room3d.depth - ctx.objectDimensions[0], targetZ));
+      newX = ctx.room3d.width - inset;
+    }
+  }
+
+  return { newX, newZ, newRot, resetDragPoint };
+}
+
 export function wallSnapMove(
   ctx: MoveContext,
   targetX: number,
@@ -58,52 +124,14 @@ export function wallSnapMove(
   mouseX: number,
   mouseZ: number
 ): MoveResult {
-  const MARGIN = 1;
-  const EPSILON = 0.1;
-  let angle = ctx.objectRotation || 0;
-  let halfWidth = ctx.objectDimensions[0] / 2;
-
-  let newX = ctx.initialPosition[0];
-  let newZ = ctx.initialPosition[2];
-  let newRot = ctx.objectRotation || 0;
-  let resetDragPoint = false;
-
-  if (Math.abs(angle) < EPSILON) {
-    if (ctx.room3d.leftWall && targetX < -MARGIN) {
-      newRot = Math.PI / 2;
-      newX = 0;
-      newZ = Math.max(ctx.objectDimensions[0], Math.min(ctx.room3d.depth, mouseZ + halfWidth));
-      resetDragPoint = true;
-    } else if (ctx.room3d.rightWall && targetX > ctx.room3d.width - ctx.objectDimensions[0] + MARGIN) {
-      newRot = -Math.PI / 2;
-      newX = ctx.room3d.width;
-      newZ = Math.max(0, Math.min(ctx.room3d.depth - ctx.objectDimensions[0], mouseZ - halfWidth));
-      resetDragPoint = true;
-    } else {
-      newX = Math.max(0, Math.min(ctx.room3d.width - ctx.objectDimensions[0], targetX));
-      newZ = 0;
-    }
-  } else if (Math.abs(angle - Math.PI / 2) < EPSILON) {
-    if (targetZ < ctx.objectDimensions[0] - MARGIN) {
-      newRot = 0;
-      newX = 0;
-      newZ = 0;
-      resetDragPoint = true;
-    } else {
-      newZ = Math.max(ctx.objectDimensions[0], Math.min(ctx.room3d.depth, targetZ));
-      newX = 0;
-    }
-  } else if (Math.abs(angle + Math.PI / 2) < EPSILON) {
-    if (targetZ < -MARGIN) {
-      newRot = 0;
-      newX = ctx.room3d.width - ctx.objectDimensions[0];
-      newZ = 0;
-      resetDragPoint = true;
-    } else {
-      newZ = Math.max(0, Math.min(ctx.room3d.depth - ctx.objectDimensions[0], targetZ));
-      newX = ctx.room3d.width;
-    }
-  }
+  let { newX, newZ, newRot, resetDragPoint } = resolveWallTransition(
+    ctx,
+    targetX,
+    targetZ,
+    mouseX,
+    mouseZ,
+    0
+  );
 
   if (ctx.magnetEnabled && ctx.allObjects.length > 1) {
     const MAGNET_THRESHOLD = 0.10;
@@ -259,33 +287,126 @@ function clampRotatedPositionToRoom(
   ];
 }
 
+function getCurrentWallInset(ctx: MoveContext, angle: number): number {
+  const EPSILON = 0.1;
+  if (Math.abs(angle) < EPSILON) {
+    return Math.max(0, ctx.initialPosition[2]);
+  }
+  if (Math.abs(angle - Math.PI / 2) < EPSILON) {
+    return Math.max(0, ctx.initialPosition[0]);
+  }
+  if (Math.abs(angle + Math.PI / 2) < EPSILON) {
+    return Math.max(0, ctx.room3d.width - ctx.initialPosition[0]);
+  }
+  return 0;
+}
+
 export function countertopMove(
   ctx: MoveContext,
   targetX: number,
-  targetZ: number
+  targetZ: number,
+  mouseX: number,
+  mouseZ: number
 ): MoveResult {
+  const EPSILON = 0.1;
   const currentRot = ctx.objectRotation || 0;
-  const cos = Math.cos(currentRot);
-  const sin = Math.sin(currentRot);
-  const deltaX = targetX - ctx.initialPosition[0];
-  const deltaZ = targetZ - ctx.initialPosition[2];
-  const localDeltaX = deltaX * cos - deltaZ * sin;
-  const constrainedTargetX = ctx.initialPosition[0] + localDeltaX * cos;
-  const constrainedTargetZ = ctx.initialPosition[2] - localDeltaX * sin;
+  const surfaces = collectSceneCountertopSurfaces(ctx);
+
+  const hoveredOtherSurface = surfaces.find(
+    (s) =>
+      Math.abs((s.rotation || 0) - currentRot) > 0.05 &&
+      mouseX >= s.minX &&
+      mouseX <= s.maxX &&
+      mouseZ >= s.minZ &&
+      mouseZ <= s.maxZ
+  );
+
+  if (hoveredOtherSurface) {
+    const surfRot = hoveredOtherSurface.rotation || 0;
+    const sCos = Math.cos(surfRot);
+    const sSin = Math.sin(surfRot);
+    const alongX =
+      (mouseX - hoveredOtherSurface.centerX) * sCos -
+      (mouseZ - hoveredOtherSurface.centerZ) * sSin;
+    const worldCenterX = hoveredOtherSurface.centerX + alongX * sCos;
+    const worldCenterZ = hoveredOtherSurface.centerZ - alongX * sSin;
+    const localCenterX =
+      ctx.objectDimensions[0] / 2 + (ctx.objectProperties?.cutout?.offsetX ?? 0);
+    const localCenterZ =
+      ctx.objectDimensions[2] / 2 + (ctx.objectProperties?.cutout?.offsetZ ?? 0);
+    const originX = worldCenterX - (localCenterX * sCos + localCenterZ * sSin);
+    const originZ = worldCenterZ - (-localCenterX * sSin + localCenterZ * sCos);
+    const [clampedX, clampedZ] = clampRotatedPositionToRoom(
+      originX,
+      originZ,
+      surfRot,
+      ctx.objectDimensions,
+      ctx.room3d
+    );
+    const snap = resolveCountertopSnap({
+      fixtureId: ctx.objectId,
+      targetPosition: [clampedX, ctx.initialPosition[1], clampedZ],
+      rotation: surfRot,
+      dimensions: ctx.objectDimensions,
+      objectProperties: ctx.objectProperties,
+      surfaces,
+    });
+    return {
+      newX: clampedX,
+      newY: snap ? snap.snappedY : ctx.initialPosition[1],
+      newZ: clampedZ,
+      newRot: surfRot,
+      resetDragPoint: true,
+      countertopSnap: snap,
+    };
+  }
+
+  const isWallAligned =
+    Math.abs(currentRot) < EPSILON ||
+    Math.abs(currentRot - Math.PI / 2) < EPSILON ||
+    Math.abs(currentRot + Math.PI / 2) < EPSILON;
+
+  let candidateX: number;
+  let candidateZ: number;
+  let candidateRot = currentRot;
+  let resetDragPoint = false;
+
+  if (isWallAligned) {
+    const wallInset = getCurrentWallInset(ctx, currentRot);
+    const wallResult = resolveWallTransition(
+      ctx,
+      targetX,
+      targetZ,
+      mouseX,
+      mouseZ,
+      wallInset
+    );
+    candidateX = wallResult.newX;
+    candidateZ = wallResult.newZ;
+    candidateRot = wallResult.newRot;
+    resetDragPoint = wallResult.resetDragPoint;
+  } else {
+    const cos = Math.cos(currentRot);
+    const sin = Math.sin(currentRot);
+    const deltaX = targetX - ctx.initialPosition[0];
+    const deltaZ = targetZ - ctx.initialPosition[2];
+    const localDeltaX = deltaX * cos - deltaZ * sin;
+    candidateX = ctx.initialPosition[0] + localDeltaX * cos;
+    candidateZ = ctx.initialPosition[2] - localDeltaX * sin;
+  }
 
   const [clampedX, clampedZ] = clampRotatedPositionToRoom(
-    constrainedTargetX,
-    constrainedTargetZ,
-    currentRot,
+    candidateX,
+    candidateZ,
+    candidateRot,
     ctx.objectDimensions,
     ctx.room3d
   );
 
-  const surfaces = collectSceneCountertopSurfaces(ctx);
   let snap = resolveCountertopSnap({
     fixtureId: ctx.objectId,
     targetPosition: [clampedX, ctx.initialPosition[1], clampedZ],
-    rotation: currentRot,
+    rotation: candidateRot,
     dimensions: ctx.objectDimensions,
     objectProperties: ctx.objectProperties,
     surfaces,
@@ -293,14 +414,14 @@ export function countertopMove(
 
   let finalX = clampedX;
   let finalZ = clampedZ;
-  let finalRot = currentRot;
+  let finalRot = candidateRot;
 
   if (snap && snap.matchedSurfaces.length > 0) {
     const primarySurface = snap.matchedSurfaces[0];
     const surfRot = primarySurface.rotation || 0;
-    if (Math.abs(surfRot - currentRot) > 0.05) {
-      const prevCos = Math.cos(currentRot);
-      const prevSin = Math.sin(currentRot);
+    if (Math.abs(surfRot - candidateRot) > 0.05) {
+      const prevCos = Math.cos(candidateRot);
+      const prevSin = Math.sin(candidateRot);
       const localCenterX = ctx.objectDimensions[0] / 2;
       const localCenterZ = ctx.objectDimensions[2] / 2;
       const worldCenterX = clampedX + localCenterX * prevCos + localCenterZ * prevSin;
@@ -330,8 +451,13 @@ export function countertopMove(
         finalZ = reclampedZ;
         finalRot = surfRot;
         snap = rotatedSnap;
+        resetDragPoint = true;
       }
     }
+  }
+
+  if (Math.abs(finalRot - currentRot) > 0.05) {
+    resetDragPoint = true;
   }
 
   return {
@@ -339,7 +465,7 @@ export function countertopMove(
     newY: snap ? snap.snappedY : ctx.initialPosition[1],
     newZ: finalZ,
     newRot: finalRot,
-    resetDragPoint: false,
+    resetDragPoint,
     countertopSnap: snap,
   };
 }
@@ -357,6 +483,6 @@ export function computeDragMove(
 
   if (behaviour === 'counter') return wallSnapMove(ctx, targetX, targetZ, mouseX, mouseZ);
   if (behaviour === 'cupboard') return cupboardMove(ctx, targetX, targetZ, mouseX, mouseZ);
-  if (behaviour === 'countertop') return countertopMove(ctx, targetX, targetZ);
+  if (behaviour === 'countertop') return countertopMove(ctx, targetX, targetZ, mouseX, mouseZ);
   return freeMove(ctx, targetX, targetZ);
 }

@@ -1889,9 +1889,9 @@ export function DesignObject3D({
  
      const meshPosition: [number, number, number] = isFreeMode
          ? [
-               origin[0] + initialPosition.current[0] + dimensions[0] / 2,
+               origin[0] + initialPosition.current[0] + (movingBehaviour === 'countertop' ? planeOffsetX : dimensions[0] / 2),
                origin[1] + (movingBehaviour === 'countertop' ? initialPosition.current[1] : 0),
-               origin[2] + initialPosition.current[2] + dimensions[2] / 2
+               origin[2] + initialPosition.current[2] + (movingBehaviour === 'countertop' ? planeOffsetZ : dimensions[2] / 2)
            ]
          : [
                origin[0] + initialPosition.current[0] + planeOffsetX,
